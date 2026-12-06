@@ -44,7 +44,20 @@ fn next_stop_sleep_ticks(exit_held: bool, hold_steps: &mut u8) -> Option<u16> {
 /// Latched `EXTI4_15` pending mask captured inside ISR for STOP wakeup dispatch.
 pub static WAKE_EXTI_FLAGS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
+#[cfg(feature = "filesystem")]
+fn flush_pending_config_safe(hw: &mut SystemHardware) {
+    #[cfg(feature = "wire")]
+    if crate::services::wire::is_write_transfer_active() {
+        return;
+    }
+    if crate::master_config_ref().dirty != 0 {
+        let _ = crate::master_config().flush_dirty(hw.filesystem);
+    }
+}
+
 fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
+    #[cfg(feature = "filesystem")]
+    flush_pending_config_safe(hw);
     hw.backlight.turn_off();
     if turn_off_lcd {
         hw.lcd.turn_off();
@@ -298,6 +311,24 @@ pub(super) fn handle_one_second_tick(hw: &mut SystemHardware, low_batt_warning_t
             return;
         }
         panic!("stack guard breached");
+    }
+
+    #[cfg(feature = "filesystem")]
+    {
+        static mut CFG_DIRTY_SECS: u8 = 0;
+        let is_dirty = crate::master_config_ref().dirty != 0;
+        if is_dirty {
+            let secs = unsafe {
+                CFG_DIRTY_SECS = CFG_DIRTY_SECS.saturating_add(1);
+                CFG_DIRTY_SECS
+            };
+            if secs >= 3 {
+                flush_pending_config_safe(hw);
+                unsafe { CFG_DIRTY_SECS = 0 };
+            }
+        } else {
+            unsafe { CFG_DIRTY_SECS = 0 };
+        }
     }
 
     let pwr = crate::power_service();
