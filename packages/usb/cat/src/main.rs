@@ -211,41 +211,39 @@ fn render(api: &KrxApiTable, st: &mut CatState) {
     let conn = api.prop_get(prop::USB_CONNECTED) != 0;
     api.draw_text(
         64,
-        15,
-        if st.mode == 0 { b"Dual-CDC: Hamlib CAT" } else { b"Dual-CDC: KISS TNC" },
+        16,
+        if st.mode == 0 { b"CAT Control" } else { b"KISS Modem" },
         FONT_MUMATRIX,
         COLOR_FILL,
         ALIGN_CENTER,
     );
-    api.draw_line(4, 24, 124, 24, COLOR_FILL);
+    api.draw_line(4, 23, 124, 23, COLOR_FILL);
 
     if st.mode == 0 {
-        let p = copy_bytes(&mut st.fmt, 0, b"Cmds:");
-        let p = push_u16_dec(&mut st.fmt, p, st.cmds_ok, 1);
-        let p = copy_bytes(&mut st.fmt, p, b" Last:");
-        let mut l = 0usize;
-        while l < 8 && byte_at(&st.last_cmd, l) != 0 {
-            l += 1;
-        }
-        let p = copy_bytes(&mut st.fmt, p, subslice(&st.last_cmd, 0, l));
-        api.draw_text(64, 32, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        let mhz = (st.freq_hz / 1_000_000) as u16;
+        let khz = ((st.freq_hz % 1_000_000) / 1_000) as u16;
+        let p = push_u16_dec(&mut st.fmt, 0, mhz, 1);
+        let p = copy_bytes(&mut st.fmt, p, b".");
+        let p = push_u16_dec(&mut st.fmt, p, khz, 3);
+        let p = copy_bytes(&mut st.fmt, p, b" MHz");
+        api.draw_text(64, 33, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     } else {
-        let p = copy_bytes(&mut st.fmt, 0, b"KISS Frames: ");
+        let p = copy_bytes(&mut st.fmt, 0, b"Frames: ");
         let p = push_u16_dec(&mut st.fmt, p, st.kiss_pkts, 1);
-        api.draw_text(64, 32, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 33, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     }
 
     api.draw_text(
         64,
-        43,
-        if conn { b"Port1:RigWire Port2:OK" } else { b"Connect USB-C to PC..." },
+        44,
+        if conn { b"Serial Port Ready" } else { b"Plug in USB-C" },
         FONT_TOMTHUMB,
         COLOR_FILL,
         ALIGN_CENTER,
     );
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    api.draw_text(4, 61, b"*:CAT/KISS", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    api.draw_text(4, 61, b"*:Switch Mode", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
     draw_key_badge_right(api, 125, 55, b"EXIT", b"Back");
 }
 
@@ -275,7 +273,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 _pad: [0; 2],
             };
             let _ = api.usb_attach(&st.ext);
-            set_status_title(api, b"USB CAT+TNC");
+            set_status_title(api, b"Serial Bridge");
             1
         }
         KRX_OP_EVENT => {

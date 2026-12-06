@@ -24,6 +24,7 @@ pub struct HidState {
     pub mode: u8,
     pub macro_sel: u8,
     pub macro_count: u8,
+    pub custom_macros: u8,
     pub typing: u8,
     pub type_pos: u8,
     pub type_release: u8,

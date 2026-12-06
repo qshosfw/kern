@@ -63,11 +63,11 @@ fn load_sector(api: &KrxApiTable, st: &mut MscState) {
     let status_lba = DATA_START_LBA + ((STATUS_CLUST - 2) as u32) * SECTORS_PER_CLUSTER;
     if st.cur_lba == status_lba {
         fill_bytes(&mut st.sec_buf, b' ');
-        let p = copy_bytes(&mut st.sec_buf, 0, b"KERNFS v2.1 FULL DRIVE\nBATT:");
+        let p = copy_bytes(&mut st.sec_buf, 0, b"KERN STORAGE\nBattery: ");
         let p = push_u16_dec(&mut st.sec_buf, p, api.prop_get(prop::BATT_PCT) as u16, 1);
-        let p = copy_bytes(&mut st.sec_buf, p, b"% MV:");
+        let p = copy_bytes(&mut st.sec_buf, p, b"% (");
         let p = push_u16_dec(&mut st.sec_buf, p, api.prop_get(prop::BATT_MV) as u16, 1);
-        let p = copy_bytes(&mut st.sec_buf, p, b" FILES:");
+        let p = copy_bytes(&mut st.sec_buf, p, b" mV)\nFiles: ");
         let p = push_u16_dec(&mut st.sec_buf, p, st.file_count as u16, 1);
         let _ = copy_bytes(&mut st.sec_buf, p, b"\n");
     } else {
@@ -276,7 +276,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             };
             let _ = call_paged(api, 1, st, 0);
             let _ = api.usb_attach(&st.ext);
-            set_status_title(api, b"USB Drive+CDC");
+            set_status_title(api, b"USB Drive");
             1
         }
         KRX_OP_EVENT => {
@@ -304,19 +304,21 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let conn = api.prop_get(prop::USB_CONNECTED) != 0;
             api.draw_text(
                 64,
-                16,
-                if conn { b"Full KernFS + CDC" } else { b"Connect USB-C..." },
+                18,
+                if conn { b"Drive Mounted" } else { b"Plug in USB-C" },
                 FONT_MUMATRIX,
                 COLOR_FILL,
                 ALIGN_CENTER,
             );
-            let p = copy_bytes(&mut st.fmt, 0, b"R:");
+            let p = copy_bytes(&mut st.fmt, 0, b"Read ");
             let p = push_u16_dec(&mut st.fmt, p, st.kb_read >> 1, 1);
-            let p = copy_bytes(&mut st.fmt, p, b"K W:");
+            let p = copy_bytes(&mut st.fmt, p, b"K  Write ");
             let p = push_u16_dec(&mut st.fmt, p, st.kb_written >> 1, 1);
-            let p = copy_bytes(&mut st.fmt, p, b"K F:");
+            let p = copy_bytes(&mut st.fmt, p, b"K");
+            api.draw_text(64, 33, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+            let p = copy_bytes(&mut st.fmt, 0, b"Files: ");
             let p = push_u16_dec(&mut st.fmt, p, st.file_count as u16, 1);
-            api.draw_text(64, 34, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+            api.draw_text(64, 43, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
             api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
             api.draw_text(3, 61, b"RigWire Live", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
             draw_key_badge_right(api, 125, 55, b"E", b"Eject");

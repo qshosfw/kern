@@ -1,4 +1,4 @@
-//! P1 v2 Block 0 (`PAGE_MACRO`): Macro Bank Loader (`/user/hid_macros.txt`) & ASCII-to-HID Encoder.
+//! P1 v2 Block 0 (`PAGE_MACRO`): Universal Shortcut & Custom Macro Loader (`/user/hid_macros.txt`) + ASCII-to-HID Encoder.
 #![no_std]
 #![no_main]
 
@@ -7,14 +7,15 @@ mod shared;
 use kern_sdk::{KrxApiTable, krx_entry};
 use shared::*;
 
-const DEFAULT_MACROS: &[u8] =
-    b"CQ CQ DE KERN K\n\073 DE KERN TU\n\0RST 599 QTH\n\0/help\n\0";
+/// Universal built-in OS shortcut labels (used when `/user/hid_macros.txt` is absent).
+const BUILTIN_LABELS: &[u8] = b"Copy (Ctrl+C)\0Paste (Ctrl+V)\0Undo (Ctrl+Z)\0Switch App\0Lock Screen\0Mute Mic\0";
 
 #[inline(never)]
 fn load_macros(api: &KrxApiTable, st: &mut HidState) {
     let mut raw = [0u8; 160];
     let n = api.read_file(b"/user/hid_macros.txt", &mut raw);
     st.macro_count = 0;
+    st.custom_macros = 0;
     if n > 0 {
         let mut p = 0usize;
         while p < n && (st.macro_count as usize) < MAX_MACROS {
@@ -34,23 +35,26 @@ fn load_macros(api: &KrxApiTable, st: &mut HidState) {
                 p += 1;
             }
         }
-    }
-    if st.macro_count == 0 {
-        let mut p = 0usize;
-        while p < DEFAULT_MACROS.len() && (st.macro_count as usize) < MAX_MACROS {
-            let mut q = p;
-            while q < DEFAULT_MACROS.len() && byte_at(DEFAULT_MACROS, q) != 0 {
-                q += 1;
-            }
-            if q > p {
-                let idx = st.macro_count as usize;
-                let dst = unsafe { st.macros.get_unchecked_mut(idx) };
-                fill_bytes(dst, 0);
-                let _ = copy_bytes(dst, 0, subslice(DEFAULT_MACROS, p, q.min(p + MACRO_LEN - 1)));
-                st.macro_count += 1;
-            }
-            p = q + 1;
+        if st.macro_count > 0 {
+            st.custom_macros = 1;
+            return;
         }
+    }
+    // Load universal OS shortcut labels as built-in deck
+    let mut p = 0usize;
+    while p < BUILTIN_LABELS.len() && (st.macro_count as usize) < MAX_MACROS {
+        let mut q = p;
+        while q < BUILTIN_LABELS.len() && byte_at(BUILTIN_LABELS, q) != 0 {
+            q += 1;
+        }
+        if q > p {
+            let idx = st.macro_count as usize;
+            let dst = unsafe { st.macros.get_unchecked_mut(idx) };
+            fill_bytes(dst, 0);
+            let _ = copy_bytes(dst, 0, subslice(BUILTIN_LABELS, p, q.min(p + MACRO_LEN - 1)));
+            st.macro_count += 1;
+        }
+        p = q + 1;
     }
 }
 

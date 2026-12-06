@@ -11,7 +11,7 @@ use kern_sdk::{
 use shared::*;
 
 const SYNC_ITEMS: &[u8] =
-    b"Push Channels\0Push Contacts\0Push Zones\0Push Display Cfg\0Push Audio Cfg\0Push Macros\0";
+    b"Channels\0Contacts\0Zones\0Display Settings\0Audio Settings\0Input Macros\0";
 
 #[inline(never)]
 fn render_sync(api: &KrxApiTable, st: &mut LinkState) {
@@ -56,9 +56,9 @@ fn render_sync(api: &KrxApiTable, st: &mut LinkState) {
     }
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    let p = copy_bytes(&mut st.fmt, 0, b"Xfer:");
+    let p = copy_bytes(&mut st.fmt, 0, b"Sent ");
     let p = push_u16_dec(&mut st.fmt, p, st.bytes_kb, 1);
-    let p = copy_bytes(&mut st.fmt, p, b"B");
+    let p = copy_bytes(&mut st.fmt, p, b" B");
     api.draw_text(4, 61, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
     draw_key_badge_right(api, 125, 55, b"M", b"Sync");
 }

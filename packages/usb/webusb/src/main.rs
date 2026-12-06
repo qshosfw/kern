@@ -123,29 +123,29 @@ fn render(api: &KrxApiTable, st: &mut WebUsbState) {
     let conn = api.prop_get(prop::USB_CONNECTED) != 0;
     api.draw_text(
         64,
-        15,
-        if conn { b"WebUSB Bulk + CDC" } else { b"Connect USB-C..." },
+        16,
+        if conn { b"USB Stream" } else { b"Plug in USB-C" },
         FONT_MUMATRIX,
         COLOR_FILL,
         ALIGN_CENTER,
     );
-    api.draw_line(4, 24, 124, 24, COLOR_FILL);
+    api.draw_line(4, 23, 124, 23, COLOR_FILL);
     api.draw_text(
         64,
-        32,
-        if st.streaming != 0 { b"Stream: LIVE 60Hz" } else { b"Stream: Standby" },
+        33,
+        if st.streaming != 0 { b"Telemetry: Live" } else { b"Telemetry: Paused" },
         FONT_TOMTHUMB,
         COLOR_FILL,
         ALIGN_CENTER,
     );
-    let p = copy_bytes(&mut st.fmt, 0, b"Tx:");
+    let p = copy_bytes(&mut st.fmt, 0, b"Sent ");
     let p = push_u16_dec(&mut st.fmt, p, st.tx_pkts, 1);
-    let p = copy_bytes(&mut st.fmt, p, b"  Rx:");
+    let p = copy_bytes(&mut st.fmt, p, b"  Recv ");
     let p = push_u16_dec(&mut st.fmt, p, st.rx_pkts, 1);
-    api.draw_text(64, 43, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+    api.draw_text(64, 44, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    api.draw_text(4, 61, b"M:Toggle Stream", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    api.draw_text(4, 61, b"M:Pause/Resume", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
     draw_key_badge_right(api, 125, 55, b"EXIT", b"Back");
 }
 
@@ -172,7 +172,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 _pad: [0; 2],
             };
             let _ = api.usb_attach(&st.ext);
-            set_status_title(api, b"WebUSB+CDC");
+            set_status_title(api, b"USB Stream");
             1
         }
         KRX_OP_EVENT => {

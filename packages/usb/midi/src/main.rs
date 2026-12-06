@@ -184,38 +184,43 @@ fn on_event(api: &KrxApiTable, st: &mut MidiState, ev: &KrxEvent) -> u32 {
 
 #[inline(never)]
 fn render(api: &KrxApiTable, st: &mut MidiState) {
+    const CC_NAMES: &[u8] = b"Mod\0Vol\0Filter\0Pan\0";
     api.clear();
     let conn = api.prop_get(prop::USB_CONNECTED) != 0;
     api.draw_text(
         64,
-        15,
-        if conn { b"USB MIDI 1.0 + CDC" } else { b"Connect USB-C..." },
+        16,
+        if conn { b"MIDI Ready" } else { b"Plug in USB-C" },
         FONT_MUMATRIX,
         COLOR_FILL,
         ALIGN_CENTER,
     );
-    let cc = unsafe { *CC_LIST.get_unchecked((st.cc_idx & 3) as usize) };
-    let p = copy_bytes(&mut st.fmt, 0, b"Ch:");
+    let p = copy_bytes(&mut st.fmt, 0, b"Ch ");
     let p = push_u16_dec(&mut st.fmt, p, (st.channel + 1) as u16, 1);
-    let p = copy_bytes(&mut st.fmt, p, b" Oct:");
+    let p = copy_bytes(&mut st.fmt, p, b"  Oct ");
     let p = push_u16_dec(&mut st.fmt, p, st.octave as u16, 1);
-    let p = copy_bytes(&mut st.fmt, p, b" CC");
-    let p = push_u16_dec(&mut st.fmt, p, cc as u16, 1);
-    let p = copy_bytes(&mut st.fmt, p, b":");
-    let p = push_u16_dec(&mut st.fmt, p, st.cc_val as u16, 1);
-    api.draw_text(64, 29, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+    api.draw_text(64, 27, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
 
-    let p = copy_bytes(&mut st.fmt, 0, b"Tx:");
+    // Live CC level bar
+    let cc_lbl = kern_sdk::nth_packed_slice(CC_NAMES, st.cc_idx & 3);
+    api.draw_text(6, 39, cc_lbl, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    api.draw_rect(36, 33, 66, 7, COLOR_FILL);
+    let fill_w = ((st.cc_val as u16 * 62) >> 7) as u8;
+    if fill_w > 0 {
+        api.fill_rect(38, 35, fill_w, 3, COLOR_FILL);
+    }
+    let p = push_u16_dec(&mut st.fmt, 0, st.cc_val as u16, 1);
+    api.draw_text(106, 39, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+
+    let p = copy_bytes(&mut st.fmt, 0, b"Sent ");
     let p = push_u16_dec(&mut st.fmt, p, st.tx_cnt, 1);
-    let p = copy_bytes(&mut st.fmt, p, b" Rx:");
+    let p = copy_bytes(&mut st.fmt, p, b"  Recv ");
     let p = push_u16_dec(&mut st.fmt, p, st.rx_cnt, 1);
-    let p = copy_bytes(&mut st.fmt, p, b" N:");
-    let p = push_u16_dec(&mut st.fmt, p, st.last_tx_note as u16, 1);
-    api.draw_text(64, 41, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+    api.draw_text(64, 48, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
 
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    api.draw_text(4, 56, b"M:CC F:Ch Enc:Val", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    api.draw_text(4, 61, b"M:CC F:Ch Enc:Val", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
     draw_key_badge_right(api, 125, 55, b"EXIT", b"Back");
 }
 
@@ -243,7 +248,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 _pad: [0; 2],
             };
             let _ = api.usb_attach(&st.ext);
-            set_status_title(api, b"USB MIDI+CDC");
+            set_status_title(api, b"USB MIDI");
             1
         }
         KRX_OP_EVENT => {

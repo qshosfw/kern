@@ -7,7 +7,7 @@ pub use kern_sdk::util::{
 };
 use kern_sdk::types::KrxUsbExt;
 
-pub const MAX_FILES: usize = 30;
+pub const MAX_FILES: usize = 26;
 pub const NUM_DIRS: usize = 6;
 pub const TOTAL_SECTORS: u32 = 8192; // 4 MiB virtual FAT16 drive (512 B sectors)
 pub const FAT_START_LBA: u32 = 1;

@@ -86,7 +86,7 @@ fn synth_sector(api: &KrxApiTable, st: &mut MscState, lba: u32) {
     fill_bytes(&mut st.sec_buf, 0);
     if lba == 0 {
         let _ = copy_bytes(&mut st.sec_buf, 0, &[0xEB, 0x3C, 0x90]);
-        let _ = copy_bytes(&mut st.sec_buf, 3, b"KERNFS21");
+        let _ = copy_bytes(&mut st.sec_buf, 3, b"KERN    ");
         wr16(&mut st.sec_buf, 11, 512);
         set_byte(&mut st.sec_buf, 13, SECTORS_PER_CLUSTER as u8);
         wr16(&mut st.sec_buf, 14, 1);
@@ -99,7 +99,7 @@ fn synth_sector(api: &KrxApiTable, st: &mut MscState, lba: u32) {
         wr16(&mut st.sec_buf, 26, 2);
         set_byte(&mut st.sec_buf, 38, 0x29);
         wr32(&mut st.sec_buf, 39, 0x4B45_524E);
-        let _ = copy_bytes(&mut st.sec_buf, 43, b"KERNFS 2.1 ");
+        let _ = copy_bytes(&mut st.sec_buf, 43, b"KERN       ");
         let _ = copy_bytes(&mut st.sec_buf, 54, b"FAT16   ");
         set_byte(&mut st.sec_buf, 510, 0x55);
         set_byte(&mut st.sec_buf, 511, 0xAA);
@@ -134,7 +134,7 @@ fn synth_sector(api: &KrxApiTable, st: &mut MscState, lba: u32) {
         return;
     }
     if lba == ROOT_START_LBA {
-        emit_dir_ent(&mut st.sec_buf, 0, b"KERNFS 2.1 ", 0x08, 0, 0);
+        emit_dir_ent(&mut st.sec_buf, 0, b"KERN       ", 0x08, 0, 0);
         let mut d = 0usize;
         while d < NUM_DIRS {
             emit_dir_ent(

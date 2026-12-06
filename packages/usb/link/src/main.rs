@@ -45,7 +45,7 @@ fn set_peer_tray(api: &KrxApiTable, online: bool) {
         )
     };
     fill_bytes(raw, 0);
-    let _ = copy_bytes(&mut sb.title, 0, if online { b"Link: Peer OK" } else { b"Radio Link" });
+    let _ = copy_bytes(&mut sb.title, 0, if online { b"Link Active" } else { b"Radio Link" });
     let _ = copy_bytes(&mut sb.custom_icon_0, 0, &RADIO_LINK_GLYPH);
     sb.tray_icon_id = if online { KRX_ICON_CUSTOM_0 } else { KRX_ICON_NONE };
     let _ = api.set_status_bar(sb);

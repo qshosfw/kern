@@ -10,7 +10,7 @@ use kern_sdk::{
 };
 use shared::*;
 
-const CHAT_PRESETS: &[u8] = b"CQ DE KERN\0QSL / OK\0QSY NEXT CH\0READY TO SYNC\073 DE KERN\0";
+const CHAT_PRESETS: &[u8] = b"Hello\0Ready\0OK\0Syncing now\0Done\0";
 
 #[inline(never)]
 fn draw_tabs(api: &KrxApiTable, active: u8) {
@@ -21,6 +21,7 @@ fn draw_tabs(api: &KrxApiTable, active: u8) {
         let sel = i == active;
         if sel {
             api.fill_rect(x, 9, 29, 9, COLOR_FILL);
+            api.clear_corners(x, 9, 29, 9);
         } else {
             api.draw_rect(x, 9, 29, 9, COLOR_FILL);
         }
@@ -50,34 +51,28 @@ fn render_info(api: &KrxApiTable, st: &mut LinkState) {
     api.draw_text(
         64,
         28,
-        if conn { b"Peer Radio Linked" } else { b"Waiting for Peer..." },
+        if conn { b"Connected" } else { b"Waiting for Peer" },
         FONT_MUMATRIX,
         COLOR_FILL,
         ALIGN_CENTER,
     );
     if conn {
-        let p = copy_bytes(&mut st.fmt, 0, b"Peer:");
+        let p = copy_bytes(&mut st.fmt, 0, b"Battery ");
         let p = push_u16_dec(&mut st.fmt, p, st.peer_batt_pct as u16, 1);
-        let p = copy_bytes(&mut st.fmt, p, b"% ");
+        let p = copy_bytes(&mut st.fmt, p, b"%  ");
         let p = push_u16_dec(&mut st.fmt, p, st.peer_batt_mv, 1);
-        let p = copy_bytes(&mut st.fmt, p, b"mV A");
-        let p = push_u16_dec(&mut st.fmt, p, st.peer_abi as u16, 1);
+        let p = copy_bytes(&mut st.fmt, p, b"mV");
         api.draw_text(64, 38, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     } else {
-        let p = copy_bytes(&mut st.fmt, 0, b"Local:");
-        let p = push_u16_dec(&mut st.fmt, p, api.prop_get(prop::BATT_PCT) as u16, 1);
-        let p = copy_bytes(&mut st.fmt, p, b"% C-to-C Ready");
-        api.draw_text(64, 38, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 38, b"Connect USB-C cable", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     }
-    let p = copy_bytes(&mut st.fmt, 0, b"Tx:");
+    let p = copy_bytes(&mut st.fmt, 0, b"Sent ");
     let p = push_u16_dec(&mut st.fmt, p, st.tx_ok, 1);
-    let p = copy_bytes(&mut st.fmt, p, b" Rx:");
+    let p = copy_bytes(&mut st.fmt, p, b"  Recv ");
     let p = push_u16_dec(&mut st.fmt, p, st.rx_ok, 1);
-    let p = copy_bytes(&mut st.fmt, p, b" Err:");
-    let p = push_u16_dec(&mut st.fmt, p, st.crc_err, 1);
     api.draw_text(64, 48, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
 
-    draw_footer(api, b"*:Tab  M:Probe");
+    draw_footer(api, b"*:Tab  M:Scan");
 }
 
 #[inline(never)]
