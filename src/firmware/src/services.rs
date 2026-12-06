@@ -124,6 +124,25 @@ pub fn tick_tones_on(
     crate::radio_state().tone_seq.tick(radio.chip_mut(), now_ms);
 }
 
+/// Abort any active tone sequence on an owned `Radio` instance.
+pub fn abort_tones_on(
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
+) {
+    crate::radio_state().tone_seq.abort(radio.chip_mut());
+}
+
+/// Enqueue a boot jingle onto an owned `Radio` instance without exposing `chip_mut()`.
+pub fn enqueue_jingle_on(
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
+    fs: &mut KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
+    mode: u8,
+    path: &str,
+) {
+    crate::radio_state()
+        .tone_seq
+        .enqueue_jingle(radio.chip_mut(), fs, mode, path);
+}
+
 /// Enqueue notes and block until playback completes (used by sleep/boot lockout paths).
 #[inline(never)]
 pub fn play_tones_blocking(
