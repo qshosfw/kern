@@ -106,21 +106,37 @@ pub fn wake_display() {
     crate::kern_hw().backlight.wake();
 }
 
+/// Enqueue notes onto an owned `Radio` instance without exposing `chip_mut()` to callers.
+pub fn enqueue_tones_on(
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
+    notes: &[melody::ToneNote],
+) {
+    crate::radio_state()
+        .tone_seq
+        .enqueue(radio.chip_mut(), notes);
+}
+
+/// Enqueue notes and block until playback completes (used by sleep/boot lockout paths).
+#[inline(never)]
+pub fn play_tones_blocking(
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
+    notes: &[melody::ToneNote],
+) {
+    let seq = &mut crate::radio_state().tone_seq;
+    let chip = radio.chip_mut();
+    seq.enqueue(chip, notes);
+    seq.drain_blocking(chip);
+}
+
 /// Play single keypress or system feedback beep (non-blocking via `ToneSequencer`).
 pub fn play_beep(beep: BeepType) {
-    crate::radio_state().tone_seq.enqueue(
-        radio_mut().chip_mut(),
-        melody::MelodyEngine::beep_notes(beep),
-    );
+    enqueue_tones_on(radio_mut(), melody::MelodyEngine::beep_notes(beep));
 }
 
 /// Play a system dialog / notification sound (non-blocking via `ToneSequencer`).
 pub fn play_dialog_sound(sound: melody::DialogSoundType) {
     if config().audio.volume > 0 {
-        crate::radio_state().tone_seq.enqueue(
-            radio_mut().chip_mut(),
-            melody::MelodyEngine::dialog_notes(sound),
-        );
+        enqueue_tones_on(radio_mut(), melody::MelodyEngine::dialog_notes(sound));
     }
 }
 

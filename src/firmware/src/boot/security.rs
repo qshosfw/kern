@@ -3,14 +3,7 @@
 use crate::config::MasterConfig;
 use crate::security::PasscodeState;
 use drivers::backlight::BacklightController;
-use drivers::bk4829::Bk4829;
 use drivers::st7565::St7565;
-
-fn play_boot_notes(radio: &mut Bk4829<'_, bsp::RadioBus>, notes: &[drivers::audio::ToneNote]) {
-    let seq = &mut crate::radio_state().tone_seq;
-    seq.enqueue(radio, notes);
-    seq.drain_blocking(radio);
-}
 
 fn wait_ms_wdt(mut ms: u16) {
     while ms > 0 {
@@ -29,7 +22,6 @@ pub fn draw_locked_screen(lcd: &mut St7565<bsp::LcdBus>, sub_msg: &str) {
 
 pub fn handle_lockout_penalty(
     lcd: &mut St7565<bsp::LcdBus>,
-    radio: &mut Bk4829<'_, bsp::RadioBus>,
     storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
 ) {
     let pcfg = crate::security::passcode::get_passcode_config(storage);
@@ -38,7 +30,7 @@ pub fn handle_lockout_penalty(
     }
     lcd.turn_on();
     let wait_secs = ((pcfg.failed_attempts - pcfg.max_tries + 1) as u32) * 30;
-    radio.set_status_led(bsp::StatusLed::Red);
+    bsp::set_status_led(bsp::StatusLed::Red);
     for remaining in (1..=wait_secs).rev() {
         let mut sec_buf = [0u8; 32];
         let s = gfx::text::format_num_msg(&mut sec_buf, "Wait ", remaining, "s");
@@ -46,19 +38,21 @@ pub fn handle_lockout_penalty(
         wait_ms_wdt(1000);
     }
     crate::security::passcode::reset_lockout_penalty(storage, pcfg.max_tries);
-    radio.set_status_led(bsp::StatusLed::Off);
+    bsp::set_status_led(bsp::StatusLed::Off);
 }
 
-pub fn flash_error_and_pause(radio: &mut Bk4829<'_, bsp::RadioBus>) {
-    play_boot_notes(
+pub fn flash_error_and_pause(
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
+) {
+    crate::services::play_tones_blocking(
         radio,
         crate::services::melody::MelodyEngine::beep_notes(
             crate::services::melody::BeepType::Warning,
         ),
     );
-    radio.set_status_led(bsp::StatusLed::Red);
+    bsp::set_status_led(bsp::StatusLed::Red);
     wait_ms_wdt(900);
-    radio.set_status_led(bsp::StatusLed::Off);
+    bsp::set_status_led(bsp::StatusLed::Off);
 }
 
 pub fn render_verify_modal(lcd: &mut St7565<bsp::LcdBus>, pct: u8) {
@@ -79,31 +73,31 @@ pub fn lcd_verify_progress_hook(lcd: &mut St7565<bsp::LcdBus>) -> crate::securit
 #[inline(always)]
 pub fn handle_unlock_success(
     backlight: &mut BacklightController<bsp::BspBacklight>,
-    radio: &mut Bk4829<'_, bsp::RadioBus>,
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
     master_cfg: &MasterConfig,
     stealth: bool,
 ) {
     if !stealth {
-        radio.set_status_led(bsp::StatusLed::Green);
+        bsp::set_status_led(bsp::StatusLed::Green);
     }
     if stealth {
         master_cfg.display.apply_to_backlight(backlight);
         backlight.wake();
     }
     if !stealth && master_cfg.audio.key_beep != 0 {
-        play_boot_notes(
+        crate::services::play_tones_blocking(
             radio,
             crate::services::melody::MelodyEngine::dialog_notes(
                 crate::services::melody::DialogSoundType::Unlock,
             ),
         );
     }
-    radio.set_status_led(bsp::StatusLed::Off);
+    bsp::set_status_led(bsp::StatusLed::Off);
 }
 
 pub fn handle_unlock_failure(
     lcd: &mut St7565<bsp::LcdBus>,
-    radio: &mut Bk4829<'_, bsp::RadioBus>,
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
     storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     stealth: bool,
 ) {
@@ -240,11 +234,11 @@ fn process_unlock_submission(
     let mut unlocked = false;
     match res {
         Ok(true) => {
-            handle_unlock_success(&mut hw.backlight, hw.radio.chip_mut(), master_cfg, stealth);
+            handle_unlock_success(&mut hw.backlight, &mut hw.radio, master_cfg, stealth);
             unlocked = true;
         }
         Ok(false) => {
-            handle_unlock_failure(&mut hw.lcd, hw.radio.chip_mut(), hw.filesystem, stealth);
+            handle_unlock_failure(&mut hw.lcd, &mut hw.radio, hw.filesystem, stealth);
         }
         _ => {}
     }
@@ -276,7 +270,7 @@ pub fn run_boot_unlock_prompt(
     let stealth = cfg.stealth;
 
     // 1. Initial Lockout check if device rebooted while locked out
-    handle_lockout_penalty(&mut hw.lcd, hw.radio.chip_mut(), hw.filesystem);
+    handle_lockout_penalty(&mut hw.lcd, hw.filesystem);
 
     hw.lcd.turn_on();
 
@@ -307,8 +301,8 @@ pub fn run_boot_unlock_prompt(
                 if !stealth {
                     hw.backlight.wake();
                     if master_cfg.audio.key_beep != 0 {
-                        play_boot_notes(
-                            hw.radio.chip_mut(),
+                        crate::services::play_tones_blocking(
+                            &mut hw.radio,
                             &[drivers::audio::ToneNote::new(1200, 12)],
                         );
                     }

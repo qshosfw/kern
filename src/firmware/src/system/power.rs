@@ -72,7 +72,7 @@ fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
         bsp::Board::set_bk_gpio(&mut bus, bsp::pins::BK_GPIO_GPS_EN, false);
     }
     hw.radio.sleep();
-    hw.radio.chip_mut().set_status_led(bsp::StatusLed::Off);
+    bsp::set_status_led(bsp::StatusLed::Off);
     bsp::pins::FLASHLIGHT.set_low();
     #[cfg(feature = "filesystem")]
     hw.filesystem.dev.deep_power_down();
@@ -81,7 +81,7 @@ fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
 }
 
 fn resume_peripherals(hw: &mut SystemHardware) {
-    hw.radio.chip_mut().set_status_led(bsp::StatusLed::Off);
+    bsp::set_status_led(bsp::StatusLed::Off);
     #[cfg(feature = "filesystem")]
     hw.filesystem.dev.release_power_down();
     crate::master_config().hw_dirty = 0x1F;
@@ -110,12 +110,10 @@ pub(super) fn handle_deep_sleep_mode(hw: &mut SystemHardware) {
     }
 
     // 1. Play gentle descending power-down cue and drain before clock shutdown
-    let tone_seq = &mut crate::radio_state().tone_seq;
-    tone_seq.enqueue(
-        hw.radio.chip_mut(),
+    crate::services::play_tones_blocking(
+        &mut hw.radio,
         MelodyEngine::dialog_notes(DialogSoundType::Lock),
     );
-    tone_seq.drain_blocking(hw.radio.chip_mut());
 
     // 2. Shut down power-hungry subsystems and enter chip standby states
     suspend_peripherals(hw, false);
@@ -155,8 +153,8 @@ pub(super) fn handle_deep_sleep_mode(hw: &mut SystemHardware) {
     finish_wake_radio(hw);
 
     // Sound unlock confirmation chime non-blockingly with display already active and responsive
-    crate::radio_state().tone_seq.enqueue(
-        hw.radio.chip_mut(),
+    crate::services::enqueue_tones_on(
+        &mut hw.radio,
         MelodyEngine::dialog_notes(DialogSoundType::Unlock),
     );
 
@@ -256,7 +254,7 @@ pub(super) fn handle_critical_battery_cutoff(hw: &mut SystemHardware, adc: &Adc)
     }
     suspend_peripherals(hw, true);
     py32_hal::rcc::set_sysclk_16mhz();
-    hw.radio.chip_mut().set_status_led(bsp::StatusLed::Red);
+    bsp::set_status_led(bsp::StatusLed::Red);
 
     let mut check_ms = py32_hal::delay::millis();
     while {
@@ -271,7 +269,7 @@ pub(super) fn handle_critical_battery_cutoff(hw: &mut SystemHardware, adc: &Adc)
         } else {
             bsp::StatusLed::Off
         };
-        hw.radio.chip_mut().set_status_led(led);
+        bsp::set_status_led(led);
 
         if cur.wrapping_sub(check_ms) >= 500 {
             check_ms = cur;
@@ -339,8 +337,8 @@ pub(super) fn handle_one_second_tick(hw: &mut SystemHardware, low_batt_warning_t
         if *low_batt_warning_timer >= 30 {
             *low_batt_warning_timer = 0;
             if crate::master_config_ref().audio.key_beep != 0 {
-                crate::radio_state().tone_seq.enqueue(
-                    hw.radio.chip_mut(),
+                crate::services::enqueue_tones_on(
+                    &mut hw.radio,
                     MelodyEngine::dialog_notes(DialogSoundType::Warning),
                 );
             }

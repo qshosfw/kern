@@ -73,7 +73,6 @@ fn bstr(idx: u8) -> &'static str {
 #[inline(never)]
 fn show_boot_screen(
     lcd: &mut St7565<bsp::LcdBus>,
-    radio: &mut drivers::bk4829::Bk4829<'_, bsp::RadioBus>,
     title_idx: u8,
     sub_idx: u8,
     progress_percent: u8,
@@ -99,7 +98,7 @@ fn show_boot_screen(
         drivers::backlight::BACKLIGHT_DUTY.store(10, core::sync::atomic::Ordering::Relaxed);
         bsp::pins::BACKLIGHT.set_high();
         lcd.turn_on();
-        radio.set_status_led(bsp::StatusLed::Orange);
+        bsp::set_status_led(bsp::StatusLed::Orange);
     }
 }
 
@@ -137,14 +136,13 @@ fn finish_calib_or_warn(
     vfs: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>,
     raw_calib: &[u8; 512],
     has_hw_calib: bool,
-    radio: &mut drivers::bk4829::Bk4829<'_, bsp::RadioBus>,
 ) {
     if has_hw_calib {
         crate::services::calibration::persist_calib_bundle(vfs, raw_calib);
     } else {
         crate::orchestrator::compositor::queue_system_alert(bstr(10), bstr(11));
     }
-    radio.set_status_led(bsp::StatusLed::Off);
+    bsp::set_status_led(bsp::StatusLed::Off);
 }
 
 pub(crate) fn wait_keys_released(key_scanner: &mut KeypadScanner<bsp::BspKeyMatrix>) {
@@ -160,11 +158,10 @@ pub(crate) fn wait_keys_released(key_scanner: &mut KeypadScanner<bsp::BspKeyMatr
 fn confirm_corrupt_format(
     lcd: &mut St7565<bsp::LcdBus>,
     key_scanner: &mut KeypadScanner<bsp::BspKeyMatrix>,
-    radio: &mut drivers::bk4829::Bk4829<'_, bsp::RadioBus>,
     has_hw_calib: bool,
 ) -> bool {
     let sub_idx = if has_hw_calib { 1 } else { 2 };
-    show_boot_screen(lcd, radio, 0, sub_idx, 0, 3);
+    show_boot_screen(lcd, 0, sub_idx, 0, 3);
     wait_keys_released(key_scanner);
 
     let mut hold = gfx::views::HoldProgress::new();
@@ -184,7 +181,7 @@ fn confirm_corrupt_format(
                 }
                 (KeyCode::Exit, KeyState::Pressed) => {
                     wait_keys_released(key_scanner);
-                    radio.set_status_led(bsp::StatusLed::Off);
+                    bsp::set_status_led(bsp::StatusLed::Off);
                     return false;
                 }
                 _ => {}
@@ -201,7 +198,7 @@ fn confirm_corrupt_format(
             let pct = hold.percent();
             if pct != last_pct {
                 last_pct = pct;
-                show_boot_screen(lcd, radio, 0, sub_idx, pct, 1);
+                show_boot_screen(lcd, 0, sub_idx, pct, 1);
             }
         }
         py32_hal::delay::delay_ms(10);
@@ -211,7 +208,6 @@ fn confirm_corrupt_format(
 #[cfg(feature = "filesystem")]
 fn recover_calibration_to_fs(
     lcd: &mut St7565<bsp::LcdBus>,
-    radio: &mut drivers::bk4829::Bk4829<'_, bsp::RadioBus>,
     vfs: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>,
 ) {
     let raw_calib = crate::services::staging_buf();
@@ -219,9 +215,9 @@ fn recover_calibration_to_fs(
         crate::services::calibration::read_valid_calib(vfs, "/prov/calib.dat", raw_calib);
     let has_hw_calib = from_prov || rescue_raw_calibration(vfs, raw_calib);
     if has_hw_calib && crate::system::admits_physical_input() {
-        show_boot_screen(lcd, radio, 3, 4, 80, 2);
+        show_boot_screen(lcd, 3, 4, 80, 2);
     }
-    finish_calib_or_warn(vfs, raw_calib, has_hw_calib, radio);
+    finish_calib_or_warn(vfs, raw_calib, has_hw_calib);
 }
 
 #[cfg(feature = "filesystem")]
@@ -230,7 +226,6 @@ pub fn mount_or_format<'a>(
     lcd: &mut St7565<bsp::LcdBus>,
     key_scanner: &mut KeypadScanner<bsp::BspKeyMatrix>,
     filesystem: &mut KernFS<'a, Py25q16FlashDriver<bsp::FlashBus>>,
-    radio: &mut drivers::bk4829::Bk4829<'_, bsp::RadioBus>,
 ) {
     if filesystem.mount().is_err() {
         let blank = is_superblocks_blank(filesystem);
@@ -239,26 +234,26 @@ pub fn mount_or_format<'a>(
         let do_format = if blank {
             true
         } else if crate::system::admits_physical_input() {
-            confirm_corrupt_format(lcd, key_scanner, radio, has_hw_calib)
+            confirm_corrupt_format(lcd, key_scanner, has_hw_calib)
         } else {
             false
         };
 
         if do_format {
             if crate::system::admits_physical_input() {
-                show_boot_screen(lcd, radio, if blank { 5 } else { 6 }, 7, 50, 2);
+                show_boot_screen(lcd, if blank { 5 } else { 6 }, 7, 50, 2);
             }
             bsp::Board::wdt_feed();
             if filesystem.format(None).is_ok() {
-                finish_calib_or_warn(filesystem, raw_calib, has_hw_calib, radio);
+                finish_calib_or_warn(filesystem, raw_calib, has_hw_calib);
                 return;
             }
-            radio.set_status_led(bsp::StatusLed::Off);
+            bsp::set_status_led(bsp::StatusLed::Off);
         }
 
         crate::orchestrator::compositor::queue_system_alert(bstr(8), bstr(9));
     } else if !has_valid_calib_file(filesystem) {
-        recover_calibration_to_fs(lcd, radio, filesystem);
+        recover_calibration_to_fs(lcd, filesystem);
     }
 }
 

@@ -68,12 +68,7 @@ pub fn run(hw: &mut crate::hardware::SystemHardware) -> py32_hal::adc::Adc {
 
     // ── Stage 5: storage ────────────────────────────────────────────────────────────────
     #[cfg(feature = "filesystem")]
-    storage::mount_or_format(
-        &mut hw.lcd,
-        &mut hw.key_scanner,
-        hw.filesystem,
-        hw.radio.chip_mut(),
-    );
+    storage::mount_or_format(&mut hw.lcd, &mut hw.key_scanner, hw.filesystem);
     bsp::Board::wdt_feed();
 
     // ── Stage 6: system ─────────────────────────────────────────────────────────────────
