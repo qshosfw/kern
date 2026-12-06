@@ -116,6 +116,14 @@ pub fn enqueue_tones_on(
         .enqueue(radio.chip_mut(), notes);
 }
 
+/// Advance the non-blocking `ToneSequencer` on an owned `Radio` instance.
+pub fn tick_tones_on(
+    radio: &mut kernel::service::radio::Radio<drivers::bk4829::Bk4829<'_, bsp::RadioBus>>,
+    now_ms: u32,
+) {
+    crate::radio_state().tone_seq.tick(radio.chip_mut(), now_ms);
+}
+
 /// Enqueue notes and block until playback completes (used by sleep/boot lockout paths).
 #[inline(never)]
 pub fn play_tones_blocking(
