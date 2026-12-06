@@ -4,38 +4,30 @@ use super::{ptr_ref, ptr_slice, ptr_slice_mut, slice_or_empty};
 use kernel::proc::abi::KrxBusReq;
 use kernel::service::PowerService;
 
-const HW_GPIO_PINS: [py32_hal::gpio::Pin; 4] = [
+const HW_GPIO_PINS: [py32_hal::gpio::Pin; 6] = [
     bsp::pins::FLASHLIGHT,
     bsp::pins::PTT,
     bsp::pins::AUDIO_PA,
     bsp::pins::BACKLIGHT,
+    py32_hal::gpio::Pin::new(0x5000_0000, 11), // PA11 (USB_DM)
+    py32_hal::gpio::Pin::new(0x5000_0000, 12), // PA12 (USB_DP)
 ];
 
 #[inline(never)]
 fn hw_spi_transfer(cs_pin: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), ()> {
-    let (cs, xfer, wait): (
-        py32_hal::gpio::Pin,
-        fn(u8) -> Result<u8, py32_hal::spi::SpiError>,
-        fn() -> Result<(), py32_hal::spi::SpiError>,
-    ) = if cs_pin == 0 {
-        (
-            bsp::pins::FLASH_CS,
-            py32_hal::spi::spi2_transfer,
-            py32_hal::spi::spi2_wait_idle,
-        )
-    } else {
-        (
-            bsp::pins::LCD_CS,
-            py32_hal::spi::transfer_byte,
-            py32_hal::spi::wait_idle,
-        )
-    };
+    let is_flash = cs_pin == 0;
+    let cs = if is_flash { bsp::pins::FLASH_CS } else { bsp::pins::LCD_CS };
     cs.set_low();
     let count = tx.len().max(rx.len());
     let mut ok = true;
     for i in 0..count {
         let out_b = tx.get(i).copied().unwrap_or(0);
-        if let Ok(in_b) = xfer(out_b) {
+        let res = if is_flash {
+            py32_hal::spi::spi2_transfer(out_b)
+        } else {
+            py32_hal::spi::transfer_byte(out_b)
+        };
+        if let Ok(in_b) = res {
             if let Some(slot) = rx.get_mut(i) {
                 *slot = in_b;
             }
@@ -44,42 +36,43 @@ fn hw_spi_transfer(cs_pin: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), ()> {
             break;
         }
     }
-    let _ = wait();
+    let _ = if is_flash {
+        py32_hal::spi::spi2_wait_idle()
+    } else {
+        py32_hal::spi::wait_idle()
+    };
     cs.set_high();
     if ok { Ok(()) } else { Err(()) }
 }
 
 fn hw_gpio_read(pin: u8) -> bool {
-    if let Some(&p) = HW_GPIO_PINS.get(pin as usize) {
+    if pin == 4 {
+        return crate::services::power().is_charging();
+    }
+    let idx = if pin >= 5 { (pin - 1) as usize } else { pin as usize };
+    if let Some(&p) = HW_GPIO_PINS.get(idx) {
+        if pin >= 5 {
+            p.set_mode(0);
+            p.set_pull(1);
+        }
         p.is_high() ^ (pin == 1)
-    } else if pin == 4 {
-        crate::services::power().is_charging()
-    } else if pin == 5 || pin == 6 {
-        let p = py32_hal::gpio::Pin::new(0x5000_0000, pin + 6);
-        p.set_mode(0);
-        p.set_pull(1);
-        p.is_high()
     } else {
         false
     }
 }
 
 fn hw_gpio_write(pin: u8, high: bool) {
-    if matches!(pin, 0 | 2 | 3) {
-        let p = HW_GPIO_PINS[pin as usize];
-        if high {
-            p.set_high();
-        } else {
-            p.set_low();
-        }
-    } else if pin == 5 || pin == 6 {
-        let p = py32_hal::gpio::Pin::new(0x5000_0000, pin + 6);
+    if !matches!(pin, 0 | 2 | 3 | 5 | 6) {
+        return;
+    }
+    let p = HW_GPIO_PINS[if pin >= 5 { (pin - 1) as usize } else { pin as usize }];
+    if pin >= 5 {
         p.set_mode(1);
-        if high {
-            p.set_high();
-        } else {
-            p.set_low();
-        }
+    }
+    if high {
+        p.set_high();
+    } else {
+        p.set_low();
     }
 }
 
