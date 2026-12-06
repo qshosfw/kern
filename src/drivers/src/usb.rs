@@ -390,7 +390,7 @@ impl<B: UsbBus> UsbDriver<B> {
         }
 
         #[cfg(feature = "usb_cdc")]
-        if self.configured && self.ext.is_null() {
+        if self.configured {
             let in_ep = descriptors::CDC_EP_IN & 0x07;
             if (int_in & (1 << in_ep)) != 0 {
                 self.last_sof_ms = self.bus.millis();
@@ -651,8 +651,8 @@ impl<B: UsbBus> UsbDriver<B> {
                 _ => self.ep0_stall(),
             }
         } else if req_type == 1 {
-            // Class Request
-            if !self.ext.is_null() {
+            // Class Request: route Interface 2+ to attached USB class module while keeping CDC (0/1) alive!
+            if !self.ext.is_null() && (w_index & 0xFF) >= 2 {
                 self.ext_setup = *setup;
                 self.ext_setup_pending = true;
             } else {
@@ -872,6 +872,16 @@ impl<B: UsbBus> UsbDriver<B> {
             self.wr(0x1A, 8); // 64 bytes
             self.wr(0x09, self.rd(0x09) | (1 << out_ep));
         }
+
+        if !self.ext.is_null() {
+            // Configure EP4 (64 B IN + 64 B OUT) for Composite USB class modules alongside CDC!
+            self.wr(0x0E, 4);
+            self.wr(0x15, INCSR1_CLRDT | INCSR1_FLUSHFIFO);
+            self.wr(0x14, INCSR2_MODE);
+            self.wr(0x16, 8);
+            self.wr(0x19, OUTCSR1_CLRDT | OUTCSR1_FLUSHFIFO);
+            self.wr(0x1A, 8);
+        }
     }
 
     #[cfg(feature = "usb_msc")]
@@ -947,9 +957,17 @@ impl<B: UsbBus> UsbDriver<B> {
         let sub = a0 as u8;
         usb_critical(|| match sub {
             3 => {
-                // USB_ATTACH / detach (a1 == 0)
+                // USB_ATTACH (ptr) / detach (0) / raw PHY release for C-to-C link (1)
+                if a1 == 1 {
+                    self.ext = core::ptr::null();
+                    self.disconnect_for_sleep();
+                    return 0;
+                }
                 let new_ext = a1 as *const abi::KrxUsbExt;
                 if new_ext.is_null() && self.ext.is_null() {
+                    if !self.is_initialized {
+                        self.init();
+                    }
                     return 0;
                 }
                 self.ext = new_ext;
@@ -959,6 +977,8 @@ impl<B: UsbBus> UsbDriver<B> {
                     let pwr = self.rd(0x01);
                     self.wr(0x01, pwr & !USB_POWER_SOFTCONN);
                     self.backoff_until_ms = self.bus.millis().wrapping_add(15).max(1);
+                } else {
+                    self.init();
                 }
                 0
             }
@@ -989,10 +1009,10 @@ impl<B: UsbBus> UsbDriver<B> {
                 0
             }
             6 => {
-                // USB_EP_IO: direct hardware MUSB FIFO I/O on ep 1..=3
+                // USB_EP_IO: direct hardware MUSB FIFO I/O on ep 1..=4
                 let ep = ((a0 >> 8) & 7) as u8;
                 let max_n = a2.min(64);
-                if !self.configured || ep.wrapping_sub(1) > 2 || a1 == 0 || max_n == 0 {
+                if !self.configured || ep.wrapping_sub(1) > 3 || a1 == 0 || max_n == 0 {
                     return 0;
                 }
                 self.wr(0x0E, ep);

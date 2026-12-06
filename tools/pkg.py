@@ -25,7 +25,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file_
 ROOT = os.path.join(REPO_ROOT, "packages")
 SDK = os.path.join(REPO_ROOT, "sdk")
 BUILD_ROOT = os.path.join(REPO_ROOT, "target", "packages")
-PKG_GROUPS = ("core", "sys", "apps", "examples")
+PKG_GROUPS = ("core", "sys", "usb", "apps", "examples")
 CPU = ["-mthumb", "-mcpu=cortex-m0plus", "-nostdlib"]
 CFLAGS = CPU + [
     "-Os", "-fPIC", "-fPIE", "-fvisibility=hidden", "-fno-builtin", "-fno-jump-tables",

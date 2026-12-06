@@ -41,14 +41,11 @@ fn render_list(api: &KrxApiTable, st: &ScriptState) {
                 api.clear_corners(2, y - 1, row_w, 12);
             }
             let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
-            // Mini ">_" script badge icon
-            api.draw_rect(5, y + 1, 8, 7, fg);
-            api.fill_rect(7, y + 3, 2, 1, fg);
-            api.fill_rect(9, y + 5, 2, 1, fg);
+            api.draw_text(5, y + 7, b">", FONT_TOMTHUMB, fg, ALIGN_LEFT);
             let nm = unsafe { st.names.get_unchecked(i as usize) };
-            api.draw_text(16, y + 7, subslice(nm, 0, cstr_len(nm).min(16)), FONT_TOMTHUMB, fg, ALIGN_LEFT);
+            api.draw_text(11, y + 7, subslice(nm, 0, cstr_len(nm).min(16)), FONT_TOMTHUMB, fg, ALIGN_LEFT);
             let pm = unsafe { *st.perms.get_unchecked(i as usize) };
-            let tag: &[u8] = if (pm & PERM_GFX) != 0 { b"GFX" } else { b"CON" };
+            let tag: &[u8] = if (pm & PERM_GFX) != 0 { b"GFX" } else { b"LUA" };
             api.draw_text((row_w as i16) - 2, y + 7, tag, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
         }
         i += 1;
@@ -62,13 +59,17 @@ fn render_list(api: &KrxApiTable, st: &ScriptState) {
 
 #[inline(never)]
 fn render_console(api: &KrxApiTable, st: &ScriptState) {
-    let mut r = 0usize;
-    let cnt = (st.con_count as usize).min(MAX_CON_LINES);
-    while r < cnt {
-        let line = unsafe { st.con_lines.get_unchecked(r) };
-        let len = cstr_len(line);
-        api.draw_text(3, 15 + (r as i16) * 6, subslice(line, 0, len), FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
-        r += 1;
+    if st.vm_state == VM_ERR && st.con_count == 0 {
+        api.draw_text(64, 30, b"Lua Compile/VM Error", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+    } else {
+        let mut r = 0usize;
+        let cnt = (st.con_count as usize).min(MAX_CON_LINES);
+        while r < cnt {
+            let line = unsafe { st.con_lines.get_unchecked(r) };
+            let len = cstr_len(line);
+            api.draw_text(4, 15 + (r as i16) * 6, subslice(line, 0, len), FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+            r += 1;
+        }
     }
     draw_footer(api, nth_packed_slice(VM_STATES, st.vm_state.min(3)), b"E", b"Stop");
 }

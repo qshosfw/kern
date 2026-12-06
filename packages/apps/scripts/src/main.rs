@@ -43,9 +43,31 @@ fn start_script(api: &KrxApiTable, st: &mut ScriptState) {
     if run_pg(api, st, PAGE_SCAN, 1) == 0 {
         return;
     }
-    st.view = VIEW_RUN;
-    st.last_key = 0;
-    let _ = run_pg(api, st, PAGE_COMPILE, 0);
+    unsafe {
+        core::ptr::write_volatile(&mut st.view, VIEW_RUN);
+        core::ptr::write_volatile(&mut st.last_key, 0);
+        core::ptr::write_volatile(&mut st.var_count, 0);
+        core::ptr::write_volatile(&mut st.func_count, 0);
+        core::ptr::write_volatile(&mut st.call_depth, 0);
+        core::ptr::write_volatile(&mut st.pc, 0);
+        core::ptr::write_volatile(&mut st.sp, 0);
+        core::ptr::write_volatile(&mut st.wait_ms, 0);
+        core::ptr::write_volatile(&mut st.gfx_mode, 0);
+        core::ptr::write_volatile(&mut st.con_count, 0);
+        core::ptr::write_volatile(&mut st.code_len, 0);
+        core::ptr::write_volatile(&mut st.str_len, 0);
+        core::ptr::write_volatile(&mut st.cmp_pos, 0);
+        core::ptr::write_volatile(&mut st.cmp_err, 0);
+        core::ptr::write_volatile(&mut st.cmp_phase, CMP_STMT);
+        core::ptr::write_volatile(&mut st.cmp_resume, RES_NONE);
+        core::ptr::write_volatile(&mut st.cf_sp, 0);
+    }
+    let mut guard = 256u16;
+    while st.cmp_err == 0 && st.cmp_phase != CMP_DONE && guard > 0 {
+        guard -= 1;
+        let pg = if st.cmp_phase == CMP_STMT { PAGE_COMPILE } else { PAGE_EXPR };
+        let _ = run_pg(api, st, pg, 0);
+    }
     let idx = (st.sel as usize).min(MAX_SCRIPTS - 1);
     let nm = unsafe { st.names.get_unchecked(idx) };
     set_title(api, subslice(nm, 0, cstr_len(nm).min(15)));

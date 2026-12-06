@@ -13,10 +13,12 @@ caps = [
     "PREFERENCES",
     "SERIAL_COMM",
     "STORAGE_READ",
+    "STORAGE_WRITE",
 ]
 root = "main.rs"
 blocks = [
     "page_fat.rs",
+    "page_io.rs",
 ]
 
 icon_8 = """
@@ -33,9 +35,14 @@ icon_8 = """
 [[action]]
 scope = ["SYSTEM_PAGE"]
 hook = "settings.system"
-label = "USB Mass Storage"
+label = "USB Drive"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.msc.mount"
+label = "Mount USB Drive"
 
 [[action]]
 id = 1
 scope = ["SHORTCUT"]
-label = "USB Mass Storage"
+label = "USB Drive"

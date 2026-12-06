@@ -12,6 +12,7 @@ pub const PAGE_COMPILE: u8 = 1;
 pub const PAGE_VM: u8 = 2;
 pub const PAGE_UI: u8 = 3;
 pub const PAGE_EDIT: u8 = 4;
+pub const PAGE_EXPR: u8 = 5;
 
 pub const VIEW_LIST: u8 = 0;
 pub const VIEW_RUN: u8 = 1;
@@ -24,10 +25,12 @@ pub const MODAL_EDIT_LINE: u8 = 72;
 pub const MODAL_NEW_NAME: u8 = 73;
 
 pub const MAX_SCRIPTS: usize = 8;
-pub const MAX_SRC: usize = 768;
-pub const MAX_CODE: usize = 512;
-pub const MAX_STRS: usize = 192;
-pub const MAX_VARS: usize = 16;
+pub const MAX_SRC: usize = 640;
+pub const MAX_CODE: usize = 448;
+pub const MAX_STRS: usize = 160;
+pub const MAX_VARS: usize = 20;
+pub const MAX_FUNCS: usize = 6;
+pub const MAX_CALL_DEPTH: usize = 6;
 pub const MAX_STACK: usize = 24;
 pub const MAX_CON_LINES: usize = 7;
 pub const CON_COLS: usize = 26;
@@ -59,15 +62,20 @@ pub const OP_MUL: u8 = 0x12;
 pub const OP_DIV: u8 = 0x13;
 pub const OP_MOD: u8 = 0x14;
 pub const OP_NEG: u8 = 0x15;
+pub const OP_NOT: u8 = 0x16;
+pub const OP_AND: u8 = 0x17;
 pub const OP_EQ: u8 = 0x18;
 pub const OP_NE: u8 = 0x19;
 pub const OP_LT: u8 = 0x1A;
 pub const OP_GT: u8 = 0x1B;
 pub const OP_LE: u8 = 0x1C;
 pub const OP_GE: u8 = 0x1D;
+pub const OP_OR: u8 = 0x1E;
 pub const OP_JMP: u8 = 0x20;      // u16 target PC
 pub const OP_JZ: u8 = 0x21;       // u16 target PC (jumps if top == 0)
 pub const OP_CALL: u8 = 0x30;     // u8 builtin_id, u8 argc
+pub const OP_UCALL: u8 = 0x31;    // u8 func_id, u8 argc (user Lua function)
+pub const OP_RET: u8 = 0x32;      // return top-of-stack from user Lua function
 
 // Sandboxed Built-in Function IDs
 pub const BI_PRINT: u8 = 0;
@@ -86,6 +94,34 @@ pub const BI_PROP: u8 = 12;
 pub const BI_BATT: u8 = 13;
 pub const BI_TICK: u8 = 14;
 pub const BI_RAND: u8 = 15;
+pub const BI_PROP_SET: u8 = 16;
+pub const BI_LAUNCH: u8 = 17;
+pub const BI_HANDOFF: u8 = 18;
+pub const BI_FS_WRITE: u8 = 19;
+
+// Compiler trampoline phases & resume actions (zero nested call_paged!)
+pub const CMP_DONE: u8 = 0;
+pub const CMP_STMT: u8 = 1;
+pub const CMP_EXPR: u8 = 2;
+
+pub const RES_NONE: u8 = 0;
+pub const RES_STORE: u8 = 1;
+pub const RES_RET: u8 = 2;
+pub const RES_POP: u8 = 3;
+pub const RES_IF: u8 = 4;
+pub const RES_WHILE: u8 = 5;
+pub const RES_UNTIL: u8 = 6;
+pub const RES_FOR_START: u8 = 7;
+pub const RES_FOR_LIM: u8 = 8;
+pub const RES_FOR_STEP: u8 = 9;
+
+pub const MAX_CF: usize = 6;
+pub const CF_IF: u8 = 1;
+pub const CF_ELSE: u8 = 2;
+pub const CF_WHILE: u8 = 3;
+pub const CF_REPEAT: u8 = 4;
+pub const CF_FOR: u8 = 5;
+pub const CF_FUNC: u8 = 6;
 
 #[inline(always)]
 pub fn cstr_len(buf: &[u8]) -> usize {
@@ -176,17 +212,35 @@ pub struct ScriptState {
     pub active_perms: u8,
     pub sp: u8,
     pub var_count: u8,
+    pub func_count: u8,
+    pub call_depth: u8,
     pub cur_y: i16,
     pub target_y: i16,
     pub pc: u16,
     pub code_len: u16,
     pub str_len: u16,
     pub src_len: u16,
+    pub cmp_pos: u16,
+    pub cmp_err: u8,
+    pub cmp_phase: u8,
+    pub cmp_resume: u8,
+    pub cmp_slot: u8,
+    pub cmp_aux: u16,
+    pub cf_sp: u8,
+    pub cf_kind: [u8; MAX_CF],
+    pub cf_a: [u16; MAX_CF],
+    pub cf_b: [u16; MAX_CF],
+    pub cf_c: [u8; MAX_CF],
     pub wait_ms: u16,
     pub tick_ctr: u16,
     pub rng_state: u32,
     pub var_hashes: [u16; MAX_VARS],
     pub vars: [i32; MAX_VARS],
+    pub func_hashes: [u16; MAX_FUNCS],
+    pub func_pcs: [u16; MAX_FUNCS],
+    pub func_param_base: [u8; MAX_FUNCS],
+    pub func_param_cnt: [u8; MAX_FUNCS],
+    pub ret_pcs: [u16; MAX_CALL_DEPTH],
     pub stack: [i32; MAX_STACK],
     pub con_lines: [[u8; CON_COLS]; MAX_CON_LINES],
     pub err_buf: [u8; 28],

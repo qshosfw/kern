@@ -83,7 +83,10 @@ fn splice_src(st: &mut ScriptState, s: usize, e: usize, rep: &[u8]) {
 fn update_perm_header(st: &mut ScriptState, new_perm: u8) {
     let mut end = 0usize;
     let len = st.src_len as usize;
-    if len >= 7 && byte_at(&st.src, 0) == b'#' && byte_at(&st.src, 1) == b'@' {
+    if len >= 7
+        && (byte_at(&st.src, 0) == b'#' || byte_at(&st.src, 0) == b'-')
+        && (byte_at(&st.src, 1) == b'@' || byte_at(&st.src, 2) == b'@')
+    {
         while end < len && byte_at(&st.src, end) != b'\n' {
             end += 1;
         }
@@ -92,7 +95,7 @@ fn update_perm_header(st: &mut ScriptState, new_perm: u8) {
         }
     }
     let mut hdr = [0u8; 16];
-    let p = copy_bytes(&mut hdr, 0, b"#@perm ");
+    let p = copy_bytes(&mut hdr, 0, b"--@perm ");
     let p = push_u16_dec(&mut hdr, p, new_perm as u16, 1);
     set_byte(&mut hdr, p, b'\n');
     splice_src(st, 0, end, subslice(&hdr, 0, p + 1));

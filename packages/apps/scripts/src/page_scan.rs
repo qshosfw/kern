@@ -8,16 +8,15 @@ use core::mem::MaybeUninit;
 use kern_sdk::{KrxApiTable, KrxDirEntry, krx_entry};
 use shared::*;
 
-const DEMO_BOUNCE: &[u8] = b"#@perm 31\n# Graphical Demo\nlet x = 20\nlet y = 18\nlet dx = 3\nlet dy = 2\nwhile 1\n  clear()\n  rect(0,0,128,64,1)\n  fill(x,y,8,8,1)\n  text(4,10,\"BOUNCE [E:STOP]\")\n  x = x + dx\n  y = y + dy\n  if x < 2\n    dx = 3\n  end\n  if x > 118\n    dx = 0 - 3\n  end\n  if y < 12\n    dy = 2\n  end\n  if y > 54\n    dy = 0 - 2\n  end\n  wait(40)\nend\n";
+const DEMO_BOUNCE: &[u8] = b"--@perm 31\nlocal x=20\nlocal y=18\nlocal dx=3\nlocal dy=2\nfunction step(v,d,lo,hi)\n  v=v+d\n  if v<lo or v>hi then return -d end\n  return d\nend\nwhile true do\n  gfx.clear()\n  gfx.rect(0,0,128,64,1)\n  gfx.fill(x,y,8,8,1)\n  gfx.text(4,10,\"LUA GFX [E:STOP]\")\n  dx=step(x,dx,2,118)\n  dy=step(y,dy,12,54)\n  x=x+dx\n  y=y+dy\n  sys.wait(40)\nend\n";
 
-const DEMO_SYSMON: &[u8] = b"#@perm 17\n# Console Monitor\ncls()\nprint(\"== KERN SCRIPTS ==\")\nprint(\"Battery %:\", batt())\nprint(\"Tick:\", tick())\nlet i = 1\nwhile i <= 3\n  print(\"Step\", i)\n  wait(250)\n  i = i + 1\nend\nprint(\"Done!\")\n";
+const DEMO_SYSMON: &[u8] = b"--@perm 17\n-- Real Lua Console Demo\ncls()\nprint(\"== KERN LUA VM ==\")\nprint(\"Battery %:\", sys.batt())\nfor i = 1, 4 do\n  print(\"Pass\", i, \"tick\", sys.tick())\n  sys.wait(200)\nend\nprint(\"Done!\")\n";
 
 #[inline(never)]
 fn parse_perm_hdr(buf: &[u8], len: usize) -> u8 {
     if len >= 8
-        && byte_at(buf, 0) == b'#'
-        && byte_at(buf, 1) == b'@'
-        && byte_at(buf, 2) == b'p'
+        && (byte_at(buf, 0) == b'#' || byte_at(buf, 0) == b'-')
+        && (byte_at(buf, 1) == b'@' || byte_at(buf, 2) == b'@')
     {
         let mut i = 3usize;
         while i < len && byte_at(buf, i) != b' ' && byte_at(buf, i) != b'\n' {
@@ -78,14 +77,14 @@ fn scan_scripts(api: &KrxApiTable, st: &mut ScriptState) {
         st.count += 1;
     }
     if st.count == 0 {
-        let _ = api.write_file(b"/user/scripts/bounce.ksc", DEMO_BOUNCE);
-        let _ = api.write_file(b"/user/scripts/sysmon.ksc", DEMO_SYSMON);
+        let _ = api.write_file(b"/user/scripts/bounce.lua", DEMO_BOUNCE);
+        let _ = api.write_file(b"/user/scripts/sysmon.lua", DEMO_SYSMON);
         let d0 = unsafe { st.names.get_unchecked_mut(0) };
         fill_bytes(d0, 0);
-        let _ = copy_bytes(d0, 0, b"bounce.ksc");
+        let _ = copy_bytes(d0, 0, b"bounce.lua");
         let d1 = unsafe { st.names.get_unchecked_mut(1) };
         fill_bytes(d1, 0);
-        let _ = copy_bytes(d1, 0, b"sysmon.ksc");
+        let _ = copy_bytes(d1, 0, b"sysmon.lua");
         st.perms[0] = 31;
         st.perms[1] = 17;
         st.count = 2;
@@ -154,12 +153,12 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             let mut nm = [0u8; 16];
             let p = copy_bytes(&mut nm, 0, b"script");
             set_byte(&mut nm, p, b'1' + n);
-            let p = copy_bytes(&mut nm, p + 1, b".ksc");
+            let p = copy_bytes(&mut nm, p + 1, b".lua");
             let pp = copy_bytes(&mut st.path_buf, 0, b"/user/scripts/");
             let pp = copy_bytes(&mut st.path_buf, pp, subslice(&nm, 0, p));
             let _ = api.write_file(
                 subslice(&st.path_buf, 0, pp),
-                b"#@perm 23\ncls()\nprint(\"Hello Kern!\")\n",
+                b"--@perm 23\ncls()\nprint(\"Hello Lua!\")\n",
             );
             scan_scripts(api, st);
             st.sel = st.count.saturating_sub(1);

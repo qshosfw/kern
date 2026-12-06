@@ -17,15 +17,13 @@ fn read_u16(st: &mut ScriptState) -> u16 {
 }
 
 #[inline(never)]
-fn push(st: &mut ScriptState, v: i32) -> bool {
+fn push(st: &mut ScriptState, v: i32) {
     let sp = st.sp as usize;
     if sp < MAX_STACK {
         unsafe { *st.stack.get_unchecked_mut(sp) = v };
         st.sp = (sp + 1) as u8;
-        true
     } else {
-        set_err(st, b"Stack full");
-        false
+        st.vm_state = VM_ERR;
     }
 }
 
@@ -40,112 +38,92 @@ fn pop(st: &mut ScriptState) -> i32 {
 }
 
 #[inline(never)]
-fn val_slice<'a>(st: &'a ScriptState, v: i32, tmp: &'a mut [u8; 12]) -> &'a [u8] {
+fn str_arg<'a>(pool: &'a [u8], v: i32) -> &'a [u8] {
     if (v & STR_TAG) != 0 {
         let off = ((v >> 8) & 0xFF) as usize;
         let end = (off + ((v & 0xFF) as usize)).min(MAX_STRS);
-        subslice(&st.str_pool, off, end)
+        subslice(pool, off, end)
     } else {
-        let p = push_i32_dec(tmp, 0, v);
-        subslice(tmp, 0, p)
+        b""
     }
-}
-#[inline(never)]
-fn push_i32_dec(buf: &mut [u8], mut p: usize, mut v: i32) -> usize {
-    if v < 0 {
-        if p < buf.len() {
-            set_byte(buf, p, b'-');
-            p += 1;
-        }
-        v = v.wrapping_neg();
-    }
-    let mut tmp = [0u8; 10];
-    let mut n = 0usize;
-    let mut u = v as u32;
-    loop {
-        let (q, r) = udiv_mod(u, 10);
-        set_byte(&mut tmp, n, b'0' + (r as u8));
-        n += 1;
-        u = q;
-        if u == 0 || n >= 10 {
-            break;
-        }
-    }
-    while n > 0 && p < buf.len() {
-        n -= 1;
-        set_byte(buf, p, byte_at(&tmp, n));
-        p += 1;
-    }
-    p
 }
 
 #[inline(never)]
-fn udiv_mod(mut num: u32, den: u32) -> (u32, u32) {
+fn val_slice<'a>(api: &KrxApiTable, pool: &'a [u8], v: i32, tmp: &'a mut [u8; 12]) -> &'a [u8] {
+    if (v & STR_TAG) != 0 {
+        str_arg(pool, v)
+    } else {
+        let mut p = 12usize;
+        let mut u = v.unsigned_abs();
+        loop {
+            p -= 1;
+            let (q, r) = udiv_mod(api, u, 10);
+            set_byte(tmp, p, b'0' + (r as u8));
+            u = q;
+            if u == 0 || p <= 1 {
+                break;
+            }
+        }
+        if v < 0 {
+            p -= 1;
+            set_byte(tmp, p, b'-');
+        }
+        subslice(tmp, p, 12)
+    }
+}
+
+#[inline(never)]
+fn udiv_mod(api: &KrxApiTable, num: u32, den: u32) -> (u32, u32) {
     if den == 0 {
         return (0, 0);
     }
-    let mut q = 0u32;
-    let mut r = 0u32;
-    let mut i = 32u8;
-    while i > 0 {
-        i -= 1;
-        r = (r << 1) | ((num >> 31) & 1);
-        num <<= 1;
-        q <<= 1;
-        if r >= den {
-            r -= den;
-            q |= 1;
-        }
-    }
-    (q, r)
+    let q = api.call_op(Op::SysDiv, num as usize, den as usize, 0) as u32;
+    (q, num.wrapping_sub(q.wrapping_mul(den)))
 }
 
-const BI_PERM: [u8; 16] = [
+const BI_PERM: [u8; 20] = [
     PERM_CONSOLE, PERM_CONSOLE,
     PERM_GFX, PERM_GFX, PERM_GFX, PERM_GFX, PERM_GFX, PERM_GFX,
     PERM_INPUT, 0,
     PERM_AUDIO, PERM_AUDIO,
     PERM_SYS, PERM_SYS, PERM_SYS, 0,
+    PERM_SYS, PERM_SYS, PERM_SYS, PERM_SYS,
 ];
 
 #[inline(never)]
-fn exec_builtin(api: &KrxApiTable, st: &mut ScriptState, bi: u8, argc: u8) -> bool {
-    let mut args = [0i32; 6];
-    let n = (argc as usize).min(6);
+fn exec_builtin(api: &KrxApiTable, st: &mut ScriptState, bi: u8, argc: u8) {
+    let mut args = [0i32; 5];
+    let n = (argc as usize).min(5);
     let mut k = n;
     while k > 0 {
         k -= 1;
-        args[k] = pop(st);
+        unsafe { *args.get_unchecked_mut(k) = pop(st) };
     }
-    if bi >= 16 {
-        return push(st, 0);
+    if bi >= 20 {
+        return;
     }
     let req = unsafe { *BI_PERM.get_unchecked(bi as usize) };
     if req != 0 && (st.active_perms & req) == 0 {
-        set_err(st, b"PERM DENIED");
-        return false;
+        st.vm_state = VM_ERR;
+        return;
     }
     if req == PERM_GFX {
         st.gfx_mode = 1;
     }
     let mut ret: i32 = 0;
+    let (a0, a1, a2) = (args[0], args[1], args[2]);
     match bi {
         BI_PRINT => {
-            let mut line = [0u8; CON_COLS];
-            let mut p = 0usize;
-            let mut i = 0usize;
-            while i < n && p + 1 < CON_COLS {
-                if i > 0 {
-                    set_byte(&mut line, p, b' ');
-                    p += 1;
-                }
-                let mut tmp = [0u8; 12];
-                let s = val_slice(st, args[i], &mut tmp);
-                let cp = s.len().min(CON_COLS - 1 - p);
-                p = copy_bytes(&mut line, p, subslice(s, 0, cp));
-                i += 1;
+            if (st.con_count as usize) >= MAX_CON_LINES {
+                st.con_count = 0;
             }
-            con_push_line(st, subslice(&line, 0, p));
+            let row = st.con_count as usize;
+            st.con_count += 1;
+            let dst = unsafe { st.con_lines.get_unchecked_mut(row) };
+            let mut tmp = [0u8; 12];
+            let s = val_slice(api, &st.str_pool, a0, &mut tmp);
+            let p = copy_bytes(dst, 0, subslice(s, 0, s.len().min(CON_COLS - 1)));
+            set_byte(dst, p, 0);
         }
         BI_CLS => {
             st.con_count = 0;
@@ -153,53 +131,57 @@ fn exec_builtin(api: &KrxApiTable, st: &mut ScriptState, bi: u8, argc: u8) -> bo
         }
         BI_CLEAR => api.clear(),
         BI_PIXEL | BI_RECT | BI_FILL | BI_LINE => {
-            let (s_op, p2, p3, c) = if bi == BI_PIXEL {
-                (sub::gfx_draw::FILL_RECT, 1u16, 1u16, args[2])
+            const DRAW_OPS: [u8; 4] = [
+                sub::gfx_draw::FILL_RECT,
+                sub::gfx_draw::RECT,
+                sub::gfx_draw::FILL_RECT,
+                sub::gfx_draw::LINE,
+            ];
+            let s_op = unsafe { *DRAW_OPS.get_unchecked((bi - BI_PIXEL) as usize) };
+            let (p2, p3, c) = if bi == BI_PIXEL {
+                (1u16, 1u16, a2)
             } else {
-                let s = if bi == BI_RECT {
-                    sub::gfx_draw::RECT
-                } else if bi == BI_FILL {
-                    sub::gfx_draw::FILL_RECT
-                } else {
-                    sub::gfx_draw::LINE
-                };
-                (s, args[2] as u16, args[3] as u16, args[4])
+                (a2 as u16, args[3] as u16, args[4])
             };
-            let a0 = (s_op as usize) | (((c & 1) as usize) << 8);
-            let a1 = (args[0] as u16 as usize) | ((args[1] as u16 as usize) << 16);
-            let a2 = (p2 as usize) | ((p3 as usize) << 16);
-            let _ = api.call_op(Op::GfxDraw, a0, a1, a2);
+            let _ = api.call_op(
+                Op::GfxDraw,
+                (s_op as usize) | (((c & 1) as usize) << 8),
+                (a0 as u16 as usize) | ((a1 as u16 as usize) << 16),
+                (p2 as usize) | ((p3 as usize) << 16),
+            );
         }
         BI_TEXT => {
             let mut tmp = [0u8; 12];
-            let slice = val_slice(st, args[2], &mut tmp);
-            api.draw_text(args[0] as i16, args[1] as i16, slice, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+            let slice = val_slice(api, &st.str_pool, a2, &mut tmp);
+            api.draw_text(a0 as i16, a1 as i16, slice, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
         }
         BI_KEY => {
             ret = st.last_key as i32;
             st.last_key = 0;
         }
-        BI_WAIT => st.wait_ms = (args[0].max(0) as u32).min(5000) as u16,
-        BI_BEEP => api.play_beep((args[0].max(1) as u8).min(5)),
-        BI_TORCH => {
-            let _ = api.prop_set(prop::FLASHLIGHT, u8::from(args[0] != 0));
+        BI_WAIT => st.wait_ms = (a0 as u16).min(5000),
+        BI_BEEP => api.play_beep(a0 as u8),
+        BI_TORCH | BI_PROP_SET => {
+            let (pid, val) = if bi == BI_TORCH {
+                (prop::FLASHLIGHT, u8::from(a0 != 0))
+            } else {
+                (a0 as u8, a1 as u8)
+            };
+            ret = i32::from(api.prop_set(pid, val));
         }
         BI_PROP | BI_BATT => {
-            let pid = if bi == BI_BATT { prop::BATT_PCT } else { args[0] as u8 };
-            ret = api.prop_get(pid) as i32;
+            ret = api.prop_get(if bi == BI_BATT { prop::BATT_PCT } else { a0 as u8 }) as i32;
         }
         BI_TICK => ret = st.tick_ctr as i32,
         BI_RAND => {
-            let mut x = if st.rng_state == 0 { 0x1234_5678 } else { st.rng_state };
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            st.rng_state = x;
-            ret = udiv_mod(x, args[0].max(1) as u32).1 as i32;
+            st.rng_state = st.rng_state.wrapping_mul(1664525).wrapping_add(1013904223);
+            ret = udiv_mod(api, st.rng_state, a0 as u32).1 as i32;
         }
+        BI_LAUNCH => ret = i32::from(api.launch_pkg(str_arg(&st.str_pool, a0))),
+        BI_HANDOFF => ret = i32::from(api.ipc_handoff_put(a0 as u8, str_arg(&st.str_pool, a1))),
         _ => {}
     }
-    push(st, ret)
+    push(st, ret);
 }
 
 fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
@@ -218,45 +200,34 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
         let op = byte_at(&st.code, pc);
         st.pc = (pc + 1) as u16;
         match op {
-            OP_HALT => {
-                st.vm_state = VM_DONE;
-                break;
-            }
+            OP_HALT => st.vm_state = VM_DONE,
             OP_PUSH_I16 => {
                 let v = read_u16(st);
-                if !push(st, v as i16 as i32) {
-                    break;
-                }
+                push(st, v as i16 as i32);
             }
             OP_PUSH_STR => {
                 let w = read_u16(st);
-                if !push(st, STR_TAG | (((w & 0xFF) as i32) << 8) | ((w >> 8) as i32)) {
-                    break;
-                }
+                push(st, STR_TAG | (((w & 0xFF) as i32) << 8) | ((w >> 8) as i32));
             }
-            OP_LOAD => {
-                let slot = (byte_at(&st.code, st.pc as usize) as usize).min(MAX_VARS - 1);
+            OP_LOAD | OP_STORE => {
+                let slot = byte_at(&st.code, st.pc as usize) as usize;
                 st.pc += 1;
-                let v = unsafe { *st.vars.get_unchecked(slot) };
-                if !push(st, v) {
-                    break;
+                if op == OP_LOAD {
+                    push(st, unsafe { *st.vars.get_unchecked(slot) });
+                } else {
+                    let v = pop(st);
+                    unsafe { *st.vars.get_unchecked_mut(slot) = v };
                 }
-            }
-            OP_STORE => {
-                let slot = (byte_at(&st.code, st.pc as usize) as usize).min(MAX_VARS - 1);
-                st.pc += 1;
-                let v = pop(st);
-                unsafe { *st.vars.get_unchecked_mut(slot) = v };
             }
             OP_POP => {
                 let _ = pop(st);
             }
-            OP_NEG => {
+            OP_NEG | OP_NOT => {
                 let a = pop(st);
-                let _ = push(st, a.wrapping_neg());
+                push(st, if op == OP_NEG { a.wrapping_neg() } else { i32::from(a == 0) });
             }
-            OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_MOD | OP_EQ | OP_NE | OP_LT | OP_GT | OP_LE
-            | OP_GE => {
+            OP_ADD | OP_SUB | OP_MUL | OP_DIV | OP_MOD | OP_AND | OP_OR | OP_EQ | OP_NE | OP_LT
+            | OP_GT | OP_LE | OP_GE => {
                 let b = pop(st);
                 let a = pop(st);
                 let r = match op {
@@ -264,15 +235,16 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
                     OP_SUB => a.wrapping_sub(b),
                     OP_MUL => a.wrapping_mul(b),
                     OP_DIV | OP_MOD => {
-                        let (q, r) = udiv_mod(a.unsigned_abs(), b.unsigned_abs());
-                        if op == OP_DIV {
-                            if (a < 0) ^ (b < 0) { (q as i32).wrapping_neg() } else { q as i32 }
-                        } else if a < 0 {
-                            (r as i32).wrapping_neg()
+                        let (q, r) = udiv_mod(api, a.unsigned_abs(), b.unsigned_abs());
+                        let v = if op == OP_DIV { q as i32 } else { r as i32 };
+                        if (op == OP_DIV && ((a < 0) ^ (b < 0))) || (op == OP_MOD && a < 0) {
+                            v.wrapping_neg()
                         } else {
-                            r as i32
+                            v
                         }
                     }
+                    OP_AND => i32::from(a != 0 && b != 0),
+                    OP_OR => i32::from(a != 0 || b != 0),
                     OP_EQ => i32::from(a == b),
                     OP_NE => i32::from(a != b),
                     OP_LT => i32::from(a < b),
@@ -280,9 +252,7 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
                     OP_LE => i32::from(a <= b),
                     _ => i32::from(a >= b),
                 };
-                if !push(st, r) {
-                    break;
-                }
+                push(st, r);
             }
             OP_JMP | OP_JZ => {
                 let tgt = read_u16(st);
@@ -292,14 +262,40 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
             }
             OP_CALL => {
                 let w = read_u16(st);
-                if !exec_builtin(api, st, (w & 0xFF) as u8, (w >> 8) as u8) {
-                    break;
+                exec_builtin(api, st, (w & 0xFF) as u8, (w >> 8) as u8);
+            }
+            OP_UCALL => {
+                let w = read_u16(st);
+                let fi = (w & 0xFF) as usize;
+                let argc = (w >> 8) as usize;
+                let base = unsafe { *st.func_param_base.get_unchecked(fi) } as usize;
+                let pcnt = unsafe { *st.func_param_cnt.get_unchecked(fi) } as usize;
+                let mut k = argc;
+                while k > 0 {
+                    k -= 1;
+                    let v = pop(st);
+                    if k < pcnt && base + k < MAX_VARS {
+                        unsafe { *st.vars.get_unchecked_mut(base + k) = v };
+                    }
+                }
+                let d = st.call_depth as usize;
+                if d < MAX_CALL_DEPTH {
+                    unsafe { *st.ret_pcs.get_unchecked_mut(d) = st.pc };
+                    st.call_depth = (d + 1) as u8;
+                    st.pc = unsafe { *st.func_pcs.get_unchecked(fi) };
+                } else {
+                    st.vm_state = VM_ERR;
                 }
             }
-            _ => {
-                set_err(st, b"Bad opcode");
-                break;
+            OP_RET => {
+                if st.call_depth > 0 {
+                    st.call_depth -= 1;
+                    st.pc = unsafe { *st.ret_pcs.get_unchecked(st.call_depth as usize) };
+                } else {
+                    st.vm_state = VM_DONE;
+                }
             }
+            _ => st.vm_state = VM_ERR,
         }
     }
     1
