@@ -87,6 +87,8 @@ Instead of baking every radio UI, maintenance utility, and diagnostic screen int
 | [`usb/msc/`](usb/msc/krx.toml) | `usb_msc.mod` | Composite USB 2.0 (`CDC RigWire + FAT16 Mass Storage`) exposing the entire KernFS hierarchy (`/user`, `/pref`, `/apps`, `/sys`, `STATUS.TXT`) with full R/W |
 | [`usb/hid/`](usb/hid/krx.toml) | `usb_hid.mod` | Composite USB 2.0 (`CDC RigWire + Multi-Report HID`): Keyboard, Mouse/Trackpad, Consumer Media, `/user/hid_macros.txt` macro deck & app/script hooks |
 | [`usb/midi/`](usb/midi/krx.toml) | `usb_midi.mod` | Composite USB 2.0 (`CDC RigWire + Class-Compliant USB MIDI 1.0`) keypad/encoder synth controller & script hook |
+| [`usb/cat/`](usb/cat/krx.toml) | `usb_cat.mod` | Dual-CDC USB 2.0 (`RigWire CDC + Dedicated Hamlib/Kenwood CAT & KISS TNC Serial Port`) for WSJT-X, FLRig, Hamlib, Gpredict & APRS |
+| [`usb/webusb/`](usb/webusb/krx.toml) | `usb_webusb.mod` | Composite USB 2.0 (`CDC RigWire + Driverless Vendor 0xFF High-Speed Bulk Pipe`) for WebUSB / `libusb` live 60 Hz RF & battery telemetry |
 | [`usb/link/`](usb/link/krx.toml) | `usb_link.mod` | High-speed C-to-C synchronous peer link (`PA11`/`PA12`): live peer telemetry, bidirectional file browser & sync, live remote screen/control & peer chat |
 
 ### Optional Apps & Starter Templates (`packages/apps/`, `packages/examples/`)

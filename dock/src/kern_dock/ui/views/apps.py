@@ -166,7 +166,7 @@ class AppsView:
         self.search_entry.connect("search-changed", self._on_search_changed)
         fbar.append(self.search_entry)
 
-        groups = (("all", "All"), ("core", "Core"), ("sys", "System"), ("apps", "Apps"), ("examples", "Examples"))
+        groups = (("all", "All"), ("core", "Core"), ("sys", "System"), ("usb", "USB"), ("apps", "Apps"), ("examples", "Examples"))
         grp_dd = Gtk.DropDown.new_from_strings([g[1] for g in groups])
         grp_dd.set_tooltip_text("Filter by package group")
         grp_dd.set_valign(Gtk.Align.CENTER)

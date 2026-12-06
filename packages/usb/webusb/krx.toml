@@ -1,0 +1,42 @@
+name = "WebUSB Pipe"
+output = "usb_webusb.mod"
+author = "KERN-SYS"
+type = "module"
+runtime = "resident"
+root_max = 4096
+icon = "USB"
+caps = [
+    "DISPLAY_DIRECT",
+    "KEYPAD",
+    "AUDIO_OUTPUT",
+    "PREFERENCES",
+    "RADIO_RX",
+    "SERIAL_COMM",
+]
+root = "main.rs"
+
+icon_8 = """
+..####..
+.#.##.#.
+########
+#.#..#.#
+########
+.#.##.#.
+..####..
+........
+"""
+
+[[action]]
+scope = ["SYSTEM_PAGE"]
+hook = "settings.system"
+label = "WebUSB Pipe"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.webusb.open"
+label = "WebUSB Pipe"
+
+[[action]]
+id = 1
+scope = ["SHORTCUT"]
+label = "WebUSB Pipe"

@@ -79,10 +79,11 @@ PROFILE_LABELS: dict[str, str] = {
     "d0": "D0 · Declare",
 }
 
-PKG_GROUPS: tuple[str, ...] = ("core", "sys", "apps", "examples")
+PKG_GROUPS: tuple[str, ...] = ("core", "sys", "usb", "apps", "examples")
 GROUP_LABELS: dict[str, str] = {
     "core": "Core",
     "sys": "System",
+    "usb": "USB",
     "apps": "Apps",
     "examples": "Examples",
 }

@@ -1,0 +1,42 @@
+name = "USB CAT+TNC"
+output = "usb_cat.mod"
+author = "KERN-SYS"
+type = "module"
+runtime = "resident"
+root_max = 4096
+icon = "USB"
+caps = [
+    "DISPLAY_DIRECT",
+    "KEYPAD",
+    "PREFERENCES",
+    "RADIO_RX",
+    "RADIO_TX",
+    "SERIAL_COMM",
+]
+root = "main.rs"
+
+icon_8 = """
+.######.
+#......#
+#.####.#
+#.#..#.#
+#.####.#
+#......#
+.######.
+........
+"""
+
+[[action]]
+scope = ["SYSTEM_PAGE"]
+hook = "settings.system"
+label = "USB CAT+TNC"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.cat.open"
+label = "USB CAT+TNC"
+
+[[action]]
+id = 1
+scope = ["SHORTCUT"]
+label = "USB CAT+TNC"
