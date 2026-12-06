@@ -22,6 +22,7 @@ class PluginManager:
         self._runtime = runtime
         self._records: dict[str, PluginRecord] = {}
         self._contexts: dict[str, PluginContext] = {}
+        self._source_paths: dict[str, Path] = {}
 
     def records(self) -> list[PluginRecord]:
         return sorted(self._records.values(), key=lambda r: (0 if r.manifest.builtin else 1, r.manifest.name.lower()))
@@ -79,11 +80,13 @@ class PluginManager:
                             cls = obj
                             break
                 if cls is not None:
-                    self._register_class(cls, origin=origin, disabled=disabled)
+                    self._register_class(cls, origin=origin, disabled=disabled, source_path=py)
             except Exception as exc:
                 self._runtime.security.record("plugin", f"discover:{py.name}", "deny", str(exc))
 
-    def _register_class(self, cls: Any, *, origin: str, disabled: set[str]) -> None:
+    def _register_class(
+        self, cls: Any, *, origin: str, disabled: set[str], source_path: Path | None = None
+    ) -> None:
         manifest = getattr(cls, "manifest", None)
         if not isinstance(manifest, PluginManifest):
             return
@@ -99,6 +102,8 @@ class PluginManager:
             return
         if manifest.id in self._records:
             return
+        if source_path is not None:
+            self._source_paths[manifest.id] = source_path
         try:
             inst = cls()
         except Exception as exc:
@@ -173,6 +178,46 @@ class PluginManager:
         rec.enabled = False
         self.deactivate(plugin_id)
         return True
+
+    def reload_plugin(self, plugin_id: str) -> bool:
+        """Hot-reload an external workspace/user plugin from disk without restarting Kern Dock."""
+        rec = self._records.get(plugin_id)
+        src = self._source_paths.get(plugin_id)
+        if rec is None or src is None or not src.is_file():
+            return False
+        was_enabled = rec.enabled
+        origin = rec.origin
+        self.deactivate(plugin_id)
+        self._records.pop(plugin_id, None)
+        disabled = set(self._runtime.config.get("plugins.disabled", []))
+        if was_enabled:
+            disabled.discard(plugin_id)
+        try:
+            spec = importlib.util.spec_from_file_location(f"kern_dock_ext_{origin}_{src.stem}_reload", src)
+            if spec is None or spec.loader is None:
+                return False
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            cls = getattr(mod, "PLUGIN_CLASS", None)
+            if cls is None:
+                for obj in vars(mod).values():
+                    if isinstance(obj, type) and isinstance(getattr(obj, "manifest", None), PluginManifest):
+                        cls = obj
+                        break
+            if cls is None:
+                return False
+            self._register_class(cls, origin=origin, disabled=disabled, source_path=src)
+            return self.activate(plugin_id) if was_enabled else True
+        except Exception as exc:
+            self._runtime.security.record("plugin", f"reload:{plugin_id}", "deny", str(exc))
+            return False
+
+    def rescan(self) -> list[PluginRecord]:
+        """Discover newly added workspace/user plugins at runtime and activate enabled ones."""
+        self.discover_all()
+        self.activate_enabled()
+        self._runtime.events.emit("plugins.changed", {"rescanned": True}, source="plugins")
+        return self.records()
 
     def shutdown(self) -> None:
         for pid in list(self._contexts.keys()):

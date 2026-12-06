@@ -521,7 +521,15 @@ class RigWireFsBackend(FsBackend):
         with self._lock:
             file_crc = rigwire.crc32_ieee(data)
             cur = self._client.stat(path)
-            if cur["exists"] and not cur["is_dir"] and cur["size"] == len(data) and cur["crc32"] == file_crc:
+            # Note: any self-CRC32-tailed file (e.g. /pref/*.cfg) always has whole-file
+            # IEEE CRC-32 equal to the residue constant 0x2144DF1C — never skip those!
+            if (
+                file_crc != 0x2144DF1C
+                and cur["exists"]
+                and not cur["is_dir"]
+                and cur["size"] == len(data)
+                and cur["crc32"] == file_crc
+            ):
                 self._stat_cache[path] = (time.monotonic(), cur)
                 return {"written": False, "skipped_identical": True, "size": len(data), "crc32": file_crc}
 

@@ -57,6 +57,7 @@ class DockRuntime:
         self.tray_menu = TrayMenuRegistry()
 
         self.link = DockLink(self.events, self.security)
+        self.link.emu_lcd_source = str(self.config.get("emu.lcd_source", "silicon"))
         self.audio = AudioManager(on_change=lambda: self.events.emit("audio.changed", {}, source="audio"))
         self.recorder = RecordingSession()
         self.lcd_state = FastLcdState()
@@ -330,15 +331,14 @@ class DockRuntime:
                     msg = lines[-1] if lines else f"exit {proc.returncode}"
                     raise RuntimeError(f"Emulator failed to start: {msg[:180]}")
                 wire_url_out = st["wire_url"]
-                for ln in reversed(proc.stdout.splitlines()):
-                    ln = ln.strip()
-                    if ln.startswith("{") and ln.endswith("}"):
-                        try:
-                            meta = _json.loads(ln)
-                            wire_url_out = str(meta.get("wire_url") or wire_url_out)
-                            break
-                        except Exception:
-                            pass
+                raw_out = proc.stdout.strip()
+                brace = raw_out.find("{")
+                if brace >= 0:
+                    try:
+                        meta = _json.loads(raw_out[brace:])
+                        wire_url_out = str(meta.get("wire_url") or wire_url_out)
+                    except Exception:
+                        pass
                 self.events.emit("emulators.changed", {"wire_url": wire_url_out, "started": True}, source="runtime")
                 baud = int(self.opts.baud or self.config.get("connection.baud", 115200))
                 last_exc: Exception | None = None
@@ -419,7 +419,12 @@ class DockRuntime:
             if not self.user_picked_palette:
                 self.lcd_st.palette = radio_model(self.active_model).palette
             self.events.emit("handset.changed", {"model": self.active_model}, source="runtime")
-        if self.start_headless and self.link.link_mode == "rigwire" and not self.link.headless:
+        if (
+            self.start_headless
+            and self.link.link_mode == "rigwire"
+            and not self.link.headless
+            and not (self.link.emu_ctl_port and self.link.emu_lcd_source == "silicon")
+        ):
             self.link.set_headless(True)
         self.refresh_tray()
         if not self.link.demo_mode:

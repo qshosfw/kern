@@ -901,6 +901,120 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
         self.assertFalse(lk.status_snapshot()["is_emulated"])
         lk.connected = False
 
+    def test_emulator_studio_plugin_and_packed_firmware(self) -> None:
+        import struct
+
+        from kern_dock.device.firmware import inspect_firmware_file
+        from kern_dock.plugins.api import VALID_CAPABILITIES
+        from kern_dock.plugins.builtin import BUILTIN_PLUGINS, EmulatorStudioPlugin
+
+        self.assertIn("emu.debug", VALID_CAPABILITIES)
+        self.assertIn(EmulatorStudioPlugin, BUILTIN_PLUGINS)
+
+        # Packed XOR firmware_packed.bin should validate ARMv6-M vectors cleanly
+        obfus = bytes((0x16, 0x6C, 0x14, 0xE6, 0x2E, 0x91, 0x0D, 0x40, 0x21, 0x35, 0xD5, 0x40, 0x13, 0x03, 0xE9, 0x80))
+        raw = bytearray(512)
+        struct.pack_into("<II", raw, 0, 0x2000_4000, 0x0800_2809)
+        packed = bytes(raw[i] ^ obfus[i % 16] for i in range(len(raw)))
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "firmware_packed.bin"
+            p.write_bytes(packed)
+            info = inspect_firmware_file(p)
+            self.assertEqual(info["format"], "Packed BIN (XOR)")
+            self.assertTrue(info["vector_ok"])
+            self.assertEqual(info["initial_sp"], 0x2000_4000)
+            self.assertEqual(info["reset_pc"], 0x0800_2809)
+
+    def test_boot_media_codecs_and_provisioning(self) -> None:
+        import zlib
+        from kern_dock.device.media import (
+            AUDIO_CFG_PATH,
+            DISPLAY_CFG_PATH,
+            JINGLE_DIR,
+            MINI_KONG_LOGO_RLE,
+            QUANSHENG_LOGO_RLE,
+            ROGER_DIR,
+            SPLASH_DIR,
+            SPLASH_RAW_LEN,
+            decode_kt_ton,
+            draw_line,
+            draw_rect,
+            encode_kt_ton,
+            flood_fill,
+            get_pixel,
+            packbits_compress,
+            packbits_decompress,
+            parse_audio_cfg,
+            parse_display_cfg,
+            patch_audio_cfg,
+            patch_display_cfg,
+            provision_media_pack,
+            render_text_banner,
+        )
+        from kern_dock.plugins.builtin import BUILTIN_PLUGINS, BootMediaPlugin
+
+        self.assertIn(BootMediaPlugin, BUILTIN_PLUGINS)
+
+        # 1. PackBits RLE exact round-trip on stock ROM splashes & procedural banner
+        for rle in (QUANSHENG_LOGO_RLE, MINI_KONG_LOGO_RLE):
+            raw = packbits_decompress(rle)
+            self.assertEqual(len(raw), SPLASH_RAW_LEN)
+            self.assertEqual(packbits_decompress(packbits_compress(raw)), raw)
+
+        banner = render_text_banner("K7DRW", "KERN OS")
+        self.assertEqual(len(banner), SPLASH_RAW_LEN)
+        self.assertTrue(any(b != 0 for b in banner))
+        draw_line(banner, 0, 0, 10, 10, True)
+        draw_rect(banner, 20, 20, 30, 30, True)
+        flood_fill(banner, 25, 25, True)
+        self.assertTrue(get_pixel(banner, 25, 25))
+
+        # 2. KT v1 melody encode/decode round-trip
+        notes = [(523, 90), (0, 20), (1046, 280)]
+        blob = encode_kt_ton(notes, "TestChime")
+        self.assertEqual(blob[:3], b"KT\x01")
+        name, dec = decode_kt_ton(blob)
+        self.assertEqual(name, "TestChime")
+        self.assertEqual(dec, notes)
+
+        # 3. /pref/display.cfg (48 B) & /pref/audio.cfg (80 B) IEEE CRC-32 verification
+        d_raw = patch_display_cfg(None, boot_splash_anim=3, splash_path="/user/splash/custom.rle")
+        self.assertEqual(len(d_raw), 48)
+        self.assertEqual(int.from_bytes(d_raw[-4:], "little"), zlib.crc32(d_raw[:-4]) & 0xFFFFFFFF)
+        d_parsed = parse_display_cfg(d_raw)
+        self.assertEqual(d_parsed["boot_splash_anim"], 3)
+        self.assertEqual(d_parsed["splash_path"], "/user/splash/custom.rle")
+
+        a_raw = patch_audio_cfg(None, roger_beep=1, roger_path="/user/rogers/03_quindar.ton", jingle_path="/user/jingles/02_nokia.ton")
+        self.assertEqual(len(a_raw), 80)
+        self.assertEqual(int.from_bytes(a_raw[-4:], "little"), zlib.crc32(a_raw[:-4]) & 0xFFFFFFFF)
+        a_parsed = parse_audio_cfg(a_raw)
+        self.assertEqual(a_parsed["roger_beep"], 1)
+        self.assertEqual(a_parsed["roger_path"], "/user/rogers/03_quindar.ton")
+        self.assertEqual(a_parsed["jingle_path"], "/user/jingles/02_nokia.ton")
+
+        # 4. Provisioning pack into mock KernFS backend
+        class _MemFs:
+            def __init__(self) -> None:
+                self.files: dict[str, bytes] = {}
+            def mkdir(self, _p: str) -> None:
+                pass
+            def read_bytes(self, p: str) -> bytes:
+                return self.files[p]
+            def write_bytes(self, p: str, b: bytes) -> None:
+                self.files[p] = b
+
+        mem = _MemFs()
+        counts = provision_media_pack(mem, splashes=True, jingles=True, rogers=True, set_defaults=True)
+        self.assertGreaterEqual(counts["splashes"], 4)
+        self.assertGreaterEqual(counts["jingles"], 6)
+        self.assertGreaterEqual(counts["rogers"], 7)
+        self.assertIn(f"{SPLASH_DIR}/01_quansheng.rle", mem.files)
+        self.assertIn(f"{JINGLE_DIR}/01_chime.ton", mem.files)
+        self.assertIn(f"{ROGER_DIR}/03_quindar.ton", mem.files)
+        self.assertIn(DISPLAY_CFG_PATH, mem.files)
+        self.assertIn(AUDIO_CFG_PATH, mem.files)
+
 
 if __name__ == "__main__":
     unittest.main()

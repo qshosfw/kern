@@ -223,10 +223,18 @@ def inspect_firmware_file(
     if len(data) < 256 or len(data) > FLASH_TOTAL_BYTES:
         raise ValueError(f"Unexpected firmware size: {len(data):,} B")
     vec_ok, sp, reset = _check_armv6m_vectors(data)
+    fmt_label = "Raw BIN"
+    if not vec_ok and len(data) >= 16:
+        obfus = bytes((0x16, 0x6C, 0x14, 0xE6, 0x2E, 0x91, 0x0D, 0x40, 0x21, 0x35, 0xD5, 0x40, 0x13, 0x03, 0xE9, 0x80))
+        unpacked_hdr = bytes(data[i] ^ obfus[i] for i in range(16))
+        p_ok, p_sp, p_rst = _check_armv6m_vectors(unpacked_hdr)
+        if p_ok:
+            vec_ok, sp, reset = True, p_sp, p_rst
+            fmt_label = "Packed BIN (XOR)"
     pages = max(1, math.ceil(len(data) / 256.0))
     sha_short = hashlib.sha256(data).hexdigest()[:12]
     return {
-        "format": "Raw BIN",
+        "format": fmt_label,
         "version": p.stem,
         "sec_cnt": 0,
         "krx_abi": "",
@@ -245,7 +253,7 @@ def inspect_firmware_file(
         "sha256_short": sha_short,
         "parts_count": 1,
         "modules_count": 0,
-        "summary": f"Raw binary · {p.name} · {len(data):,} B",
+        "summary": f"{fmt_label} · {p.name} · {len(data):,} B",
     }
 
 
@@ -278,6 +286,8 @@ def flash_via_stock_bootloader(
         last_ts = 0.0
         acc = 0
         dev_info = None
+        is_tcp = port.startswith(("tcp://", "socket://"))
+        needed_beacons = 1 if is_tcp else 4
         while time.monotonic() - t0 < 12.0:
             msg = proto.fetch_message()
             if not msg:
@@ -287,9 +297,9 @@ def flash_via_stock_bootloader(
                 now = time.monotonic()
                 dt = (now - last_ts) * 1000.0
                 last_ts = now
-                if 5.0 <= dt <= 1000.0:
+                if is_tcp or (5.0 <= dt <= 1000.0):
                     acc += 1
-                    if acc >= 4:
+                    if acc >= needed_beacons:
                         uid = msg[1][:16].hex()
                         ver = msg[1][16:].split(b"\x00")[0].decode("utf-8", errors="ignore").strip()
                         dev_info = (uid, ver or "7.00")
@@ -303,17 +313,21 @@ def flash_via_stock_bootloader(
         if progress_cb:
             progress_cb(0.08, f"Bootloader {ver} · Handshaking…")
 
-        sent = 0
-        for _ in range(25):
+        if is_tcp:
+            proto.send(_flasher.MSG_NOTIFY_BL_VER, ver[:4].encode("utf-8"))
             time.sleep(0.04)
-            msg = proto.fetch_message()
-            if msg and msg[0] == _flasher.MSG_NOTIFY_DEV_INFO:
-                if sent == 0:
-                    proto.send(_flasher.MSG_NOTIFY_BL_VER, ver[:4].encode("utf-8"))
-                sent += 1
-                if sent >= 3:
-                    break
-        time.sleep(0.18)
+        else:
+            sent = 0
+            for _ in range(25):
+                time.sleep(0.04)
+                msg = proto.fetch_message()
+                if msg and msg[0] == _flasher.MSG_NOTIFY_DEV_INFO:
+                    if sent == 0:
+                        proto.send(_flasher.MSG_NOTIFY_BL_VER, ver[:4].encode("utf-8"))
+                    sent += 1
+                    if sent >= 3:
+                        break
+            time.sleep(0.18)
         while proto.fetch_message():
             pass
 
@@ -354,11 +368,29 @@ def flash_via_stock_bootloader(
 
         try:
             proto.send(_flasher.MSG_REBOOT)
+            time.sleep(0.06)
         except Exception:
             pass
         if progress_cb:
             progress_cb(1.0, "Complete — rebooting radio")
         return {"bootloader": ver, "uid": uid, "pages": total_pages, "elapsed_s": time.monotonic() - t_start}
+    finally:
+        try:
+            ser.close()
+        except Exception:
+            pass
+
+
+def send_bootloader_reboot(port: str) -> None:
+    """Send stock Quansheng bootloader `0x05DD` reboot command to exit DFU into application firmware."""
+    if _flasher is None:
+        raise RuntimeError("tools/flasher.py unavailable")
+    ser = _flasher.open_port(port, baudrate=_flasher.BAUDRATE, timeout=0.0001, write_timeout=2.0)
+    proto = _flasher.Protocol(port)
+    proto.ser = ser
+    try:
+        proto.send(_flasher.MSG_REBOOT)
+        time.sleep(0.06)
     finally:
         try:
             ser.close()

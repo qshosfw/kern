@@ -25,11 +25,13 @@ from ...device.firmware import (
     flash_via_stock_bootloader,
     inspect_firmware_file,
     parse_github_repo_slug,
+    send_bootloader_reboot,
 )
+from ...device.usb import probe_bootloader_beacon
 from ...device.link import REBOOT_BOOTLOADER
 from ..runtime import DockRuntime
 from ..widgets.hex_view import show_hex_viewer_dialog
-from ..widgets.util import fmt_size
+from ..widgets.util import fmt_size, wrap_actions
 
 
 class FirmwareView:
@@ -98,10 +100,35 @@ class FirmwareView:
         self.bl_row.add_suffix(self.bl_btn)
 
         self.leave_demo_btn = Gtk.Button(label="Exit Bootloader", valign=Gtk.Align.CENTER, visible=False)
-        self.leave_demo_btn.connect("clicked", lambda _b: self._on_leave_demo_bl())
+        self.leave_demo_btn.connect("clicked", lambda _b: self._exit_bootloader())
         self.bl_row.add_suffix(self.leave_demo_btn)
 
         grp_state.add(self.bl_row)
+
+        # Rich Bootloader Control Deck (visible whenever connected in stock_bl DFU mode)
+        self.bl_uid_row = Adw.ActionRow(title="Hardware UID", subtitle="", subtitle_selectable=True, visible=False)
+        self.bl_uid_row.add_css_class("property")
+        copy_uid = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Copy Bootloader UID")
+        copy_uid.add_css_class("flat")
+        copy_uid.connect("clicked", lambda _b: self._copy_bl_uid())
+        self.bl_uid_row.add_suffix(copy_uid)
+        grp_state.add(self.bl_uid_row)
+
+        self.bl_tools_row = Adw.ActionRow(title="Bootloader Actions", subtitle="Direct DFU diagnostics &amp; mode controls", visible=False)
+        bt_box = wrap_actions()
+        self.bl_probe_btn = Gtk.Button(label="Re-Probe Beacon")
+        self.bl_probe_btn.connect("clicked", lambda _b: self._reprobe_bootloader())
+        self.bl_torch_btn = Gtk.Button(label="Toggle PC13 Torch", visible=False)
+        self.bl_torch_btn.connect("clicked", lambda _b: self._toggle_bl_torch())
+        self.bl_rec_btn = Gtk.Button(label="Boot Recovery", visible=False)
+        self.bl_rec_btn.connect("clicked", lambda _b: self._boot_emu_recovery())
+        self.bl_emu_btn = Gtk.Button(label="Emulator Studio", visible=False)
+        self.bl_emu_btn.connect("clicked", lambda _b: self._on_open_tab("plugin:kern.emulator-studio:studio") if self._on_open_tab else None)
+        for b in (self.bl_probe_btn, self.bl_torch_btn, self.bl_rec_btn, self.bl_emu_btn):
+            bt_box.append(b)
+        self.bl_tools_row.add_suffix(bt_box)
+        grp_state.add(self.bl_tools_row)
+
         page.add(grp_state)
 
         # === FIRMWARE IMAGE ===
@@ -168,6 +195,14 @@ class FirmwareView:
         self.flash_row.add_css_class("suggested-action")
         self.flash_row.connect("activated", lambda _r: self.confirm_flash())
         grp_img.add(self.flash_row)
+
+        self.emu_hotload_row = Adw.ButtonRow(
+            title="Hot-Load Directly into Emulator",
+            start_icon_name="media-playback-start-symbolic",
+            visible=False,
+        )
+        self.emu_hotload_row.connect("activated", lambda _r: self._hotload_to_emulator())
+        grp_img.add(self.emu_hotload_row)
         page.add(grp_img)
 
         # === LOCAL WORKSPACE BUILDS (auto-discovered from target/) ===
@@ -215,6 +250,92 @@ class FirmwareView:
             self.load_firmware_path(Path(value.get_path()))
             return True
         return False
+
+    def _exit_bootloader(self) -> None:
+        lk = self.runtime.link
+        if lk.demo_mode:
+            self._on_leave_demo_bl()
+            return
+        if lk.emu_ctl_port:
+            res = lk.emu_switch_boot_mode("firmware")
+            if res and res.get("ok"):
+                self._on_toast("Exiting emulator bootloader into firmware…")
+            else:
+                self._on_toast("Failed to exit emulator bootloader")
+            return
+        if lk.connected and lk.link_mode == "stock_bl" and lk.port:
+            port = lk.port
+
+            def _w() -> None:
+                try:
+                    send_bootloader_reboot(port)
+                    GLib.idle_add(self._on_toast, "Sent 0x05DD reboot · reconnecting…")
+                    GLib.idle_add(lambda: (lk.disconnect(reason="Exiting bootloader"), False)[1])
+                    GLib.timeout_add(1600, lambda p=port: (self.runtime.connect_async(p), False)[1])
+                except Exception as exc:
+                    GLib.idle_add(self._on_toast, f"Reboot failed: {exc}")
+
+            threading.Thread(target=_w, daemon=True).start()
+
+    def _copy_bl_uid(self) -> None:
+        uid = self.runtime.link.bootloader_info.get("uid", "")
+        disp = Gdk.Display.get_default()
+        if uid and disp is not None:
+            disp.get_clipboard().set(uid)
+            self._on_toast("Copied bootloader UID")
+
+    def _reprobe_bootloader(self) -> None:
+        lk = self.runtime.link
+        if not (lk.connected and lk.link_mode == "stock_bl" and lk.port):
+            return
+        port = lk.port
+
+        def _w() -> None:
+            bl = probe_bootloader_beacon(port, duration_s=1.0)
+            def _done() -> bool:
+                if bl:
+                    lk.bootloader_info = bl
+                    self.refresh()
+                    self._on_toast(f"Bootloader {bl['version']} beacon OK")
+                else:
+                    self._on_toast("No 0x0518 bootloader beacon received")
+                return False
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_w, daemon=True).start()
+
+    def _toggle_bl_torch(self) -> None:
+        lk = self.runtime.link
+        if lk.emu_ctl_port:
+            lk.set_flashlight(not lk.torch_on)
+            self._on_stage_redraw()
+
+    def _boot_emu_recovery(self) -> None:
+        lk = self.runtime.link
+        if lk.emu_ctl_port:
+            res = lk.emu_switch_boot_mode("recovery")
+            if res and res.get("ok"):
+                self._on_toast("Booting emulator into Safe Recovery…")
+
+    def _hotload_to_emulator(self) -> None:
+        lk = self.runtime.link
+        fw = self.selected_fw
+        if not lk.emu_ctl_port or fw is None:
+            return
+        # Write raw firmware bytes to a temporary file if source was a .kfw container
+        src_path = Path(fw["path"])
+        if fw.get("format") == "KFW":
+            import tempfile
+            tmp = Path(tempfile.gettempdir()) / f"kern-emu-hotload-{src_path.stem}.bin"
+            tmp.write_bytes(fw["fw_bytes"])
+            load_path = str(tmp)
+        else:
+            load_path = str(src_path)
+        res = lk.emu_hot_load_firmware(load_path)
+        if res and res.get("ok"):
+            self._on_toast(f"Hot-loaded {fw['version']} into emulator · booting…")
+        else:
+            self._on_toast(f"Hot-load failed: {(res or {}).get('error', 'unknown error')}")
 
     def _clear_firmware(self) -> None:
         self.selected_fw = None
@@ -377,7 +498,17 @@ class FirmwareView:
             "Disabled in Safe Mode" if hard else ("Connect a RigWire radio first" if not in_rw else "Restart into Bootloader")
         )
         self.backup_btn.set_visible(bool(in_rw and self._on_open_tab))
-        self.leave_demo_btn.set_visible(bool(in_bl and lk.demo_mode))
+        self.leave_demo_btn.set_visible(bool(in_bl))
+
+        uid_full = lk.bootloader_info.get("uid", "") if in_bl else ""
+        self.bl_uid_row.set_visible(bool(in_bl and uid_full))
+        if uid_full:
+            self.bl_uid_row.set_subtitle(GLib.markup_escape_text(uid_full))
+        self.bl_tools_row.set_visible(bool(in_bl))
+        self.bl_probe_btn.set_visible(bool(in_bl and not lk.demo_mode))
+        self.bl_torch_btn.set_visible(bool(in_bl and lk.emu_ctl_port))
+        self.bl_rec_btn.set_visible(bool(in_bl and lk.emu_ctl_port))
+        self.bl_emu_btn.set_visible(bool(in_bl and lk.emu_ctl_port and self._on_open_tab))
 
         fw = self.selected_fw
         has_fw = fw is not None
@@ -439,6 +570,8 @@ class FirmwareView:
             if hard
             else ("Enter Bootloader mode first" if not in_bl else ("Select a firmware image first" if not has_fw else None))
         )
+        self.emu_hotload_row.set_visible(bool(lk.emu_ctl_port and has_fw and not hard))
+        self.emu_hotload_row.set_sensitive(not self.runtime.flashing_active)
 
         if self._last_flash_summary and not self.runtime.flashing_active:
             self.prog_row.set_visible(True)
@@ -510,6 +643,7 @@ class FirmwareView:
         port = lk.port or ""
 
         self.runtime.flashing_active = True
+        lk.flashing_active = True
         self._flash_t0 = time.monotonic()
         self._last_flash_summary = ""
         self.refresh()
@@ -565,6 +699,7 @@ class FirmwareView:
             finally:
                 def _finish() -> bool:
                     self.runtime.flashing_active = False
+                    lk.flashing_active = False
                     lk.torch_on = False
                     self._on_progress(False, 0.0, "")
                     if flashed_ok:

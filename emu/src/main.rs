@@ -9,6 +9,7 @@ mod board;
 mod cpu;
 mod soc;
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,6 +31,27 @@ enum CtlReq {
     SetKey { key: String, down: bool },
     ReleaseAll,
     Reset { warm: bool, chord: Option<String>, chord_ms: u64 },
+    SetBootMode { mode: String },
+    LoadFirmware { path: String },
+    Halt,
+    Resume,
+    Step { count: u32 },
+    Regs,
+    BpAdd { addr: u32 },
+    BpDel { addr: u32 },
+    BpClear,
+    BpList,
+    WpAdd { addr: u32, len: u32, mode: u8 },
+    WpDel { addr: u32 },
+    WpClear,
+    WpList,
+    Peripherals,
+    StudioState,
+    Trace,
+    SnapshotSave { name: String },
+    SnapshotRestore { name: String },
+    SnapshotDel { name: String },
+    SnapshotList,
     SetBatteryMv { mv: u16 },
     SetTemp { deci_c: i16 },
     SetBrownout { active: bool },
@@ -38,8 +60,18 @@ enum CtlReq {
     SetPowerKnob { powered: bool, volume_pct: u8 },
     SetUsb { connected: bool, charging: bool },
     SetRf { rssi_dbm: i16, carrier: bool, ctcss: bool, dcs: bool },
+    SetQsb { enabled: bool },
+    Bk4829Reg { reg: u8, val: Option<u16> },
+    RfStationAdd { freq_hz: u32, rssi_dbm: i16, ctcss_deci_hz: u16, dcs: bool, label: String },
+    RfStationDel { freq_hz: u32 },
+    RfStationClear,
+    RfStationList,
+    InjectDtmf { code: String },
+    InjectFsk { data: Vec<u8> },
+    FskTxDrain,
     SetTurbo { turbo: bool },
     Peek { addr: u32, len: usize },
+    Poke { addr: u32, data: Vec<u8> },
     SerialLog,
     Quit,
 }
@@ -68,6 +100,34 @@ fn hex_encode(bytes: &[u8]) -> String {
         s.push(LUT[(b & 0xF) as usize] as char);
     }
     s
+}
+
+fn hex_decode(s: &str) -> Vec<u8> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16);
+        let lo = (bytes[i + 1] as char).to_digit(16);
+        if let (Some(h), Some(l)) = (hi, lo) {
+            out.push(((h << 4) | l) as u8);
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn json_addr(line: &str, key: &str) -> Option<u32> {
+    if let Some(s) = json_str(line, key) {
+        let trimmed = s.trim();
+        if let Some(h) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+            return u32::from_str_radix(h, 16).ok();
+        }
+        return trimmed.parse::<u32>().ok();
+    }
+    json_i64(line, key).map(|v| v as u32)
 }
 
 /// Minimal zero-dependency extractor for flat JSON string/int/bool fields.
@@ -137,6 +197,56 @@ fn handle_ctl_client(stream: TcpStream, tx: Sender<(CtlReq, Sender<String>)>) {
                 chord: json_str(trimmed, "chord").map(|s| s.to_string()),
                 chord_ms: json_i64(trimmed, "hold_ms").unwrap_or(1500).max(100) as u64,
             },
+            "set_boot_mode" | "boot_mode" => CtlReq::SetBootMode {
+                mode: json_str(trimmed, "mode").unwrap_or("firmware").to_string(),
+            },
+            "load_firmware" => CtlReq::LoadFirmware {
+                path: json_str(trimmed, "path").unwrap_or("").to_string(),
+            },
+            "halt" | "pause" => CtlReq::Halt,
+            "resume" | "continue" => CtlReq::Resume,
+            "step" => CtlReq::Step {
+                count: json_i64(trimmed, "count").unwrap_or(1).clamp(1, 1000) as u32,
+            },
+            "regs" | "registers" => CtlReq::Regs,
+            "bp_add" => CtlReq::BpAdd {
+                addr: json_addr(trimmed, "addr").unwrap_or(0) & !1,
+            },
+            "bp_del" => CtlReq::BpDel {
+                addr: json_addr(trimmed, "addr").unwrap_or(0) & !1,
+            },
+            "bp_clear" => CtlReq::BpClear,
+            "bp_list" => CtlReq::BpList,
+            "wp_add" => {
+                let m = match json_str(trimmed, "mode").unwrap_or("w") {
+                    "r" | "read" => 1,
+                    "rw" => 3,
+                    _ => 2,
+                };
+                CtlReq::WpAdd {
+                    addr: json_addr(trimmed, "addr").unwrap_or(0x2000_0000),
+                    len: json_i64(trimmed, "len").unwrap_or(4).clamp(1, 256) as u32,
+                    mode: m,
+                }
+            }
+            "wp_del" => CtlReq::WpDel {
+                addr: json_addr(trimmed, "addr").unwrap_or(0),
+            },
+            "wp_clear" => CtlReq::WpClear,
+            "wp_list" => CtlReq::WpList,
+            "peripherals" | "periph" => CtlReq::Peripherals,
+            "studio_state" | "studio" => CtlReq::StudioState,
+            "trace" => CtlReq::Trace,
+            "snapshot_save" | "snap_save" => CtlReq::SnapshotSave {
+                name: json_str(trimmed, "name").unwrap_or("quick").to_string(),
+            },
+            "snapshot_restore" | "snap_restore" => CtlReq::SnapshotRestore {
+                name: json_str(trimmed, "name").unwrap_or("quick").to_string(),
+            },
+            "snapshot_del" | "snap_del" => CtlReq::SnapshotDel {
+                name: json_str(trimmed, "name").unwrap_or("").to_string(),
+            },
+            "snapshot_list" | "snap_list" => CtlReq::SnapshotList,
             "set_battery_mv" => CtlReq::SetBatteryMv {
                 mv: json_i64(trimmed, "mv").unwrap_or(7600).clamp(5800, 8500) as u16,
             },
@@ -166,12 +276,47 @@ fn handle_ctl_client(stream: TcpStream, tx: Sender<(CtlReq, Sender<String>)>) {
                 ctcss: json_bool(trimmed, "ctcss").unwrap_or(false),
                 dcs: json_bool(trimmed, "dcs").unwrap_or(false),
             },
+            "set_qsb" => CtlReq::SetQsb {
+                enabled: json_bool(trimmed, "enabled").unwrap_or(false),
+            },
+            "bk4829_reg" => CtlReq::Bk4829Reg {
+                reg: (json_addr(trimmed, "reg").unwrap_or(0) & 0x7F) as u8,
+                val: json_addr(trimmed, "val").map(|v| (v & 0xFFFF) as u16),
+            },
+            "rf_station_add" => {
+                let ctcss_deci = json_i64(trimmed, "ctcss_deci_hz")
+                    .map(|v| v.clamp(0, 3000) as u16)
+                    .unwrap_or_else(|| if json_bool(trimmed, "ctcss").unwrap_or(false) { 885 } else { 0 });
+                CtlReq::RfStationAdd {
+                    freq_hz: json_i64(trimmed, "freq_hz").unwrap_or(145_500_000).max(18_000_000) as u32,
+                    rssi_dbm: json_i64(trimmed, "rssi_dbm").unwrap_or(-70) as i16,
+                    ctcss_deci_hz: ctcss_deci,
+                    dcs: json_bool(trimmed, "dcs").unwrap_or(false),
+                    label: json_str(trimmed, "label").unwrap_or("Station").to_string(),
+                }
+            }
+            "rf_station_del" => CtlReq::RfStationDel {
+                freq_hz: json_i64(trimmed, "freq_hz").unwrap_or(0).max(0) as u32,
+            },
+            "rf_station_clear" => CtlReq::RfStationClear,
+            "rf_station_list" => CtlReq::RfStationList,
+            "inject_dtmf" => CtlReq::InjectDtmf {
+                code: json_str(trimmed, "code").unwrap_or("5").to_string(),
+            },
+            "inject_fsk" => CtlReq::InjectFsk {
+                data: hex_decode(json_str(trimmed, "hex").unwrap_or("")),
+            },
+            "fsk_tx_drain" => CtlReq::FskTxDrain,
             "set_turbo" => CtlReq::SetTurbo {
                 turbo: json_bool(trimmed, "turbo").unwrap_or(false),
             },
             "peek" => CtlReq::Peek {
-                addr: json_i64(trimmed, "addr").unwrap_or(0x2000_0000) as u32,
-                len: json_i64(trimmed, "len").unwrap_or(64).clamp(1, 512) as usize,
+                addr: json_addr(trimmed, "addr").unwrap_or(0x2000_0000),
+                len: json_i64(trimmed, "len").unwrap_or(64).clamp(1, 4096) as usize,
+            },
+            "poke" => CtlReq::Poke {
+                addr: json_addr(trimmed, "addr").unwrap_or(0x2000_0000),
+                data: hex_decode(json_str(trimmed, "hex").unwrap_or("")),
             },
             "serial_log" | "logs" => CtlReq::SerialLog,
             "quit" | "stop" => CtlReq::Quit,
@@ -305,6 +450,21 @@ fn apply_key_chord(soc: &mut Py32Soc, chord: &str, hold_ms: u64, now_ms: u64) ->
     pressed
 }
 
+struct EmuSnapshot {
+    cpu: CortexM0Plus,
+    sram: [u8; soc::SRAM_LEN],
+    lcd: board::St7565Panel,
+    bk4829: board::Bk4829Chip,
+    bk1080: board::Bk1080Chip,
+    gpio: [soc::GpioPort; 6],
+    rtc_bkp: [u32; 32],
+    virtual_us: u64,
+    scb_vtor: u32,
+    nvic_iser: u32,
+    nvic_ispr: u32,
+    stock_dfu_active: bool,
+}
+
 fn main() {
     let cfg = match parse_args() {
         Ok(c) => c,
@@ -383,6 +543,10 @@ fn main() {
     let mut rx_buf = [0u8; 512];
     let mut turbo = cfg.turbo;
     let mut running = true;
+    let mut dbg_halted = false;
+    let mut dbg_halt_reason: &'static str = "";
+    let mut breakpoints: Vec<u32> = Vec::new();
+    let mut snapshots: BTreeMap<String, EmuSnapshot> = BTreeMap::new();
     let started_wall = Instant::now();
     let mut last_pace_wall = Instant::now();
     let mut last_flush_wall = Instant::now();
@@ -428,9 +592,12 @@ fn main() {
                     let wall_s = started_wall.elapsed().as_secs_f64().max(0.001);
                     let mips = (cpu.total_insns as f64 / 1_000_000.0) / wall_s;
                     format!(
-                        "{{\"ok\":true,\"powered\":{},\"running\":{},\"volume_pct\":{},\"boot_mode\":\"{}\",\"turbo\":{},\"pc\":{},\"lr\":{},\"ipsr\":{},\"primask\":{},\"sysclk_hz\":{},\"virtual_ms\":{},\"mips\":{:.1},\"battery_mv\":{},\"mcu_temp_deci_c\":{},\"usb_vbus\":{},\"charging\":{},\"rssi_dbm\":{},\"carrier\":{},\"tx_active\":{},\"tx_audio_muted\":{},\"tone1_hz\":{},\"backlight\":{},\"flashlight\":{},\"audio_pa\":{},\"led\":\"{}\",\"tuned_hz\":{},\"stack_peak_used\":{},\"hardfault_count\":{},\"flash_erases\":{},\"flash_program_bytes\":{},\"power_cut_triggered\":{},\"panel\":{{\"display\":{},\"contrast\":{},\"invert\":{},\"frame_seq\":{}}}}}",
+                        "{{\"ok\":true,\"powered\":{},\"running\":{},\"halted\":{},\"halt_reason\":\"{}\",\"breakpoints\":{},\"volume_pct\":{},\"boot_mode\":\"{}\",\"turbo\":{},\"pc\":{},\"lr\":{},\"ipsr\":{},\"primask\":{},\"sysclk_hz\":{},\"virtual_ms\":{},\"mips\":{:.1},\"battery_mv\":{},\"mcu_temp_deci_c\":{},\"usb_vbus\":{},\"charging\":{},\"rssi_dbm\":{},\"carrier\":{},\"tx_active\":{},\"tx_audio_muted\":{},\"tone1_hz\":{},\"backlight\":{},\"flashlight\":{},\"audio_pa\":{},\"led\":\"{}\",\"tuned_hz\":{},\"stack_peak_used\":{},\"hardfault_count\":{},\"flash_erases\":{},\"flash_program_bytes\":{},\"power_cut_triggered\":{},\"panel\":{{\"display\":{},\"contrast\":{},\"invert\":{},\"frame_seq\":{}}}}}",
                         soc.powered,
-                        soc.powered,
+                        soc.powered && !dbg_halted,
+                        dbg_halted,
+                        dbg_halt_reason,
+                        breakpoints.len(),
                         soc.volume_pct,
                         if soc.powered { soc.boot_mode_str() } else { "powered_off" },
                         turbo,
@@ -510,8 +677,9 @@ fn main() {
                     "{\"ok\":true}".to_string()
                 }
                 CtlReq::Reset { warm, chord, chord_ms } => {
+                    // Always release stale held keys (such as PTT) before evaluating boot mode!
+                    soc.keypad.release_all();
                     if let Some(ref c) = chord {
-                        soc.keypad.release_all();
                         let now_ms = soc.virtual_us / 1000;
                         apply_key_chord(&mut soc, c, chord_ms, now_ms);
                     }
@@ -522,11 +690,401 @@ fn main() {
                         soc.rtc_bkp = [0; 32];
                         soc.rtc_bkp[1] = 1 << 5;
                         soc.rcc_csr = 1 << 27;
+                        soc.uart_tx_fifo.clear();
+                        soc.uart_rx_fifo.clear();
+                        soc.stock_dfu_rx.clear();
                         soc.lcd.reset();
                         soc.evaluate_boot_mode();
                     }
+                    dbg_halted = false;
+                    dbg_halt_reason = "";
                     cpu.reset(&mut soc);
                     format!("{{\"ok\":true,\"boot_mode\":\"{}\"}}", soc.boot_mode_str())
+                }
+                CtlReq::SetBootMode { mode } => {
+                    soc.powered = true;
+                    soc.force_boot_mode(&mode);
+                    dbg_halted = false;
+                    dbg_halt_reason = "";
+                    cpu.reset(&mut soc);
+                    format!("{{\"ok\":true,\"boot_mode\":\"{}\"}}", soc.boot_mode_str())
+                }
+                CtlReq::LoadFirmware { path } => {
+                    if path.is_empty() {
+                        "{\"ok\":false,\"error\":\"missing firmware path\"}".to_string()
+                    } else {
+                        match fs::read(&path) {
+                            Ok(bytes) => match soc.load_firmware_bytes(&bytes) {
+                                Ok(vtor) => {
+                                    soc.powered = true;
+                                    dbg_halted = false;
+                                    dbg_halt_reason = "";
+                                    cpu.reset(&mut soc);
+                                    format!(
+                                        "{{\"ok\":true,\"boot_mode\":\"{}\",\"vtor\":{},\"size\":{}}}",
+                                        soc.boot_mode_str(),
+                                        vtor,
+                                        bytes.len()
+                                    )
+                                }
+                                Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),
+                            },
+                            Err(e) => format!("{{\"ok\":false,\"error\":\"{}\"}}", json_escape(&e.to_string())),
+                        }
+                    }
+                }
+                CtlReq::Halt => {
+                    dbg_halted = true;
+                    dbg_halt_reason = "user";
+                    format!("{{\"ok\":true,\"halted\":true,\"pc\":{}}}", cpu.pc)
+                }
+                CtlReq::Resume => {
+                    dbg_halted = false;
+                    dbg_halt_reason = "";
+                    soc.watchpoint_hit = None;
+                    format!("{{\"ok\":true,\"halted\":false,\"pc\":{}}}", cpu.pc)
+                }
+                CtlReq::Step { count } => {
+                    dbg_halted = true;
+                    dbg_halt_reason = "step";
+                    if soc.powered && !soc.stock_dfu_active {
+                        for _ in 0..count {
+                            cpu.step(&mut soc, false);
+                        }
+                    }
+                    format!(
+                        "{{\"ok\":true,\"halted\":true,\"pc\":{},\"lr\":{},\"msp\":{},\"total_insns\":{}}}",
+                        cpu.pc, cpu.lr, cpu.msp, cpu.total_insns
+                    )
+                }
+                CtlReq::Regs => {
+                    let r_arr: Vec<String> = cpu.r.iter().map(|v| v.to_string()).collect();
+                    let bp_arr: Vec<String> = breakpoints.iter().map(|v| v.to_string()).collect();
+                    format!(
+                        "{{\"ok\":true,\"r\":[{}],\"msp\":{},\"psp\":{},\"lr\":{},\"pc\":{},\"xpsr\":{},\"primask\":{},\"control\":{},\"vtor\":{},\"halted\":{},\"halt_reason\":\"{}\",\"total_insns\":{},\"stack_peak_used\":{},\"hardfault_count\":{},\"breakpoints\":[{}]}}",
+                        r_arr.join(","),
+                        cpu.msp,
+                        cpu.psp,
+                        cpu.lr,
+                        cpu.pc,
+                        cpu.xpsr,
+                        cpu.primask,
+                        cpu.control,
+                        soc.scb_vtor,
+                        dbg_halted,
+                        dbg_halt_reason,
+                        cpu.total_insns,
+                        cpu.stack_peak_used(),
+                        cpu.hardfault_count,
+                        bp_arr.join(",")
+                    )
+                }
+                CtlReq::BpAdd { addr } => {
+                    if !breakpoints.contains(&addr) && breakpoints.len() < 16 {
+                        breakpoints.push(addr);
+                    }
+                    let bp_arr: Vec<String> = breakpoints.iter().map(|v| v.to_string()).collect();
+                    format!("{{\"ok\":true,\"breakpoints\":[{}]}}", bp_arr.join(","))
+                }
+                CtlReq::BpDel { addr } => {
+                    breakpoints.retain(|&b| b != addr);
+                    let bp_arr: Vec<String> = breakpoints.iter().map(|v| v.to_string()).collect();
+                    format!("{{\"ok\":true,\"breakpoints\":[{}]}}", bp_arr.join(","))
+                }
+                CtlReq::BpClear => {
+                    breakpoints.clear();
+                    "{\"ok\":true,\"breakpoints\":[]}".to_string()
+                }
+                CtlReq::BpList => {
+                    let bp_arr: Vec<String> = breakpoints.iter().map(|v| v.to_string()).collect();
+                    format!("{{\"ok\":true,\"breakpoints\":[{}]}}", bp_arr.join(","))
+                }
+                CtlReq::WpAdd { addr, len, mode } => {
+                    soc.watchpoints.retain(|w| w.0 != addr);
+                    soc.watchpoints.push((addr, len, mode));
+                    format!("{{\"ok\":true,\"addr\":{addr},\"count\":{}}}", soc.watchpoints.len())
+                }
+                CtlReq::WpDel { addr } => {
+                    soc.watchpoints.retain(|w| w.0 != addr);
+                    format!("{{\"ok\":true,\"count\":{}}}", soc.watchpoints.len())
+                }
+                CtlReq::WpClear => {
+                    soc.watchpoints.clear();
+                    soc.watchpoint_hit = None;
+                    "{\"ok\":true,\"count\":0}".to_string()
+                }
+                CtlReq::WpList => {
+                    let items: Vec<String> = soc
+                        .watchpoints
+                        .iter()
+                        .map(|&(a, l, m)| {
+                            let ms = match m { 1 => "r", 3 => "rw", _ => "w" };
+                            format!("{{\"addr\":{a},\"len\":{l},\"mode\":\"{ms}\"}}")
+                        })
+                        .collect();
+                    format!("{{\"ok\":true,\"watchpoints\":[{}]}}", items.join(","))
+                }
+                CtlReq::StudioState => {
+                    let wall_s = started_wall.elapsed().as_secs_f64().max(0.001);
+                    let mips = (cpu.total_insns as f64 / 1_000_000.0) / wall_s;
+                    let tot_cyc = (soc.active_cycles + soc.sleep_cycles).max(1);
+                    let cpu_load_pct = ((soc.active_cycles * 100) / tot_cyc).min(100);
+                    let r_list: Vec<String> = cpu.r.iter().map(|v| v.to_string()).collect();
+                    let bp_list: Vec<String> = breakpoints.iter().map(|a| a.to_string()).collect();
+                    let wp_list: Vec<String> = soc
+                        .watchpoints
+                        .iter()
+                        .map(|&(a, l, m)| {
+                            let ms = match m { 1 => "r", 3 => "rw", _ => "w" };
+                            format!("{{\"addr\":{a},\"len\":{l},\"mode\":\"{ms}\"}}")
+                        })
+                        .collect();
+                    let st_list: Vec<String> = soc
+                        .bk4829
+                        .stations
+                        .iter()
+                        .map(|s| {
+                            format!(
+                                "{{\"freq_hz\":{},\"rssi_dbm\":{},\"ctcss\":{},\"ctcss_deci_hz\":{},\"dcs\":{},\"label\":\"{}\"}}",
+                                s.freq_hz, s.rssi_dbm, s.ctcss, s.ctcss_deci_hz, s.dcs, json_escape(&s.label)
+                            )
+                        })
+                        .collect();
+                    let sn_list: Vec<String> = snapshots.keys().map(|k| format!("\"{}\"", json_escape(k))).collect();
+                    let tr_list: Vec<String> = cpu.recent_trace().iter().rev().take(24).map(|v| v.to_string()).collect();
+                    let ff = match cpu.last_fault_frame {
+                        Some(f) => format!("[{}]", f.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
+                        None => "null".to_string(),
+                    };
+                    let wp_hit = match soc.watchpoint_hit {
+                        Some((a, v, w)) => format!("{{\"addr\":{a},\"val\":{v},\"write\":{w}}}"),
+                        None => "null".to_string(),
+                    };
+                    let log_list: Vec<String> = soc
+                        .serial_lines
+                        .iter()
+                        .rev()
+                        .take(40)
+                        .rev()
+                        .map(|l| format!("\"{}\"", json_escape(l)))
+                        .collect();
+                    format!(
+                        "{{\"ok\":true,\"powered\":{},\"halted\":{},\"halt_reason\":\"{}\",\"boot_mode\":\"{}\",\"turbo\":{},\"virtual_ms\":{},\"mips\":{:.1},\"cpu_load_pct\":{},\"stack_peak_used\":{},\"hardfault_count\":{},\"wp_hit\":{},\"regs\":{{\"r\":[{}],\"sp\":{},\"lr\":{},\"pc\":{},\"xpsr\":{},\"primask\":{},\"ipsr\":{},\"wfi\":{}}},\"bk4829\":{{\"tuned_hz\":{},\"rssi_dbm\":{},\"noise\":{},\"glitch\":{},\"af_amp\":{},\"pa_bias\":{},\"tx_power_mw\":{},\"mod\":\"{}\",\"bw_khz\":{},\"qsb_fading\":{},\"spi_ops\":{},\"dtmf_nibble\":{},\"fsk_rx_words\":{},\"fsk_tx_words\":{},\"carrier\":{},\"tx_active\":{},\"tx_audio_muted\":{},\"tone1_hz\":{},\"led\":\"{}\"}},\"bk1080\":{{\"tuned_khz\":{},\"rssi\":{},\"stereo\":{}}},\"st7565\":{{\"display\":{},\"contrast\":{},\"invert\":{},\"frame_seq\":{}}},\"spiflash\":{{\"erases\":{},\"program_bytes\":{},\"power_cut_triggered\":{}}},\"nvic\":{{\"iser\":{},\"ispr\":{},\"syst_csr\":{},\"syst_rvr\":{},\"sysclk_hz\":{}}},\"iwdg\":{{\"enabled\":{},\"feeds\":{}}},\"gpio\":{{\"backlight\":{},\"backlight_pwm_pct\":{},\"flashlight\":{},\"audio_pa\":{},\"keypad_mask\":{}}},\"power\":{{\"battery_mv\":{},\"effective_battery_mv\":{},\"tx_sag_mv\":{},\"mcu_temp_deci_c\":{},\"usb_vbus\":{},\"charging\":{},\"brownout\":{}}},\"breakpoints\":[{}],\"watchpoints\":[{}],\"stations\":[{}],\"snapshots\":[{}],\"trace\":[{}],\"fault_frame\":{},\"logs\":[{}]}}",
+                        soc.powered,
+                        dbg_halted,
+                        dbg_halt_reason,
+                        if soc.powered { soc.boot_mode_str() } else { "powered_off" },
+                        turbo,
+                        soc.virtual_us / 1000,
+                        mips,
+                        cpu_load_pct,
+                        cpu.stack_peak_used(),
+                        cpu.hardfault_count,
+                        wp_hit,
+                        r_list.join(","),
+                        cpu.msp,
+                        cpu.lr,
+                        cpu.pc,
+                        cpu.xpsr,
+                        cpu.primask,
+                        cpu.xpsr & 0x3F,
+                        cpu.halted_wfi,
+                        soc.bk4829.tuned_freq_hz(),
+                        soc.bk4829.rssi_dbm_live(),
+                        soc.bk4829.noise_level(),
+                        soc.bk4829.glitch_level(),
+                        soc.bk4829.af_amplitude(),
+                        soc.bk4829.pa_bias(),
+                        soc.bk4829.tx_power_mw(),
+                        soc.bk4829.modulation_name(),
+                        soc.bk4829.bandwidth_khz(),
+                        soc.bk4829.qsb_fading,
+                        soc.bk4829.spi_ops,
+                        soc.bk4829.last_dtmf_nibble(),
+                        soc.bk4829.fsk_rx_fifo.len(),
+                        soc.bk4829.fsk_tx_fifo.len(),
+                        (soc.bk4829.regs[0x0C] & (1 << 1)) != 0,
+                        soc.bk4829.is_tx_active(),
+                        soc.bk4829.is_tx_audio_muted(),
+                        soc.bk4829.tone1_hz(),
+                        soc.bk4829.status_led(),
+                        soc.bk1080.tuned_khz(),
+                        soc.bk1080.rssi(),
+                        soc.bk1080.stereo(),
+                        soc.lcd.display_on,
+                        soc.lcd.contrast,
+                        soc.lcd.inverted,
+                        soc.lcd.frame_seq,
+                        soc.spiflash.erases,
+                        soc.spiflash.program_bytes,
+                        soc.spiflash.power_cut_triggered,
+                        soc.nvic_iser,
+                        soc.nvic_ispr,
+                        soc.syst_csr,
+                        soc.syst_rvr,
+                        soc.sysclk_hz,
+                        soc.iwdg_enabled,
+                        soc.iwdg_feeds,
+                        soc.backlight_on(),
+                        soc.backlight_pwm_pct(),
+                        soc.flashlight_on(),
+                        soc.audio_pa_on(),
+                        soc.keypad.held_mask,
+                        soc.battery_mv,
+                        soc.effective_battery_mv(),
+                        soc.tx_sag_mv(),
+                        soc.mcu_temp_deci_c,
+                        soc.usb_vbus,
+                        soc.charging,
+                        (soc.pwr_csr & (1 << 2)) != 0,
+                        bp_list.join(","),
+                        wp_list.join(","),
+                        st_list.join(","),
+                        sn_list.join(","),
+                        tr_list.join(","),
+                        ff,
+                        log_list.join(","),
+                    )
+                }
+                CtlReq::Peripherals => {
+                    let dma_items: Vec<String> = soc
+                        .dma
+                        .iter()
+                        .enumerate()
+                        .map(|(i, ch)| {
+                            format!(
+                                "{{\"ch\":{},\"en\":{},\"ccr\":{},\"cndtr\":{},\"cpar\":{},\"cmar\":{}}}",
+                                i + 1,
+                                (ch.ccr & 1) != 0,
+                                ch.ccr,
+                                ch.cndtr,
+                                ch.cpar,
+                                ch.cmar
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"ok\":true,\"gpio\":{{\"pa_odr\":{},\"pb_odr\":{},\"pc_odr\":{},\"pf_odr\":{},\"keypad_mask\":{},\"backlight\":{},\"backlight_pwm_pct\":{},\"flashlight\":{},\"audio_pa\":{}}},\"bk4829\":{{\"tuned_hz\":{},\"rssi_dbm\":{},\"noise\":{},\"glitch\":{},\"af_amp\":{},\"pa_bias\":{},\"bw_reg\":{},\"dtmf_nibble\":{},\"fsk_rx_words\":{},\"fsk_tx_words\":{},\"stations\":{},\"carrier\":{},\"tx_active\":{},\"tx_audio_muted\":{},\"tone1_hz\":{},\"led\":\"{}\"}},\"bk1080\":{{\"tuned_khz\":{},\"rssi\":{},\"stereo\":{}}},\"st7565\":{{\"display\":{},\"contrast\":{},\"invert\":{},\"frame_seq\":{}}},\"spiflash\":{{\"erases\":{},\"program_bytes\":{},\"power_cut_triggered\":{}}},\"nvic\":{{\"iser\":{},\"ispr\":{},\"syst_csr\":{},\"syst_rvr\":{},\"sysclk_hz\":{}}},\"iwdg\":{{\"enabled\":{},\"feeds\":{}}},\"power\":{{\"battery_mv\":{},\"effective_battery_mv\":{},\"tx_sag_mv\":{},\"mcu_temp_deci_c\":{},\"usb_vbus\":{},\"charging\":{},\"brownout\":{}}},\"dma\":[{}]}}",
+                        soc.gpio[0].odr,
+                        soc.gpio[1].odr,
+                        soc.gpio[2].odr,
+                        soc.gpio[5].odr,
+                        soc.keypad.held_mask,
+                        soc.backlight_on(),
+                        soc.backlight_pwm_pct(),
+                        soc.flashlight_on(),
+                        soc.audio_pa_on(),
+                        soc.bk4829.tuned_freq_hz(),
+                        soc.bk4829.rssi_dbm_live(),
+                        soc.bk4829.noise_level(),
+                        soc.bk4829.glitch_level(),
+                        soc.bk4829.af_amplitude(),
+                        soc.bk4829.pa_bias(),
+                        soc.bk4829.regs[0x43],
+                        soc.bk4829.last_dtmf_nibble(),
+                        soc.bk4829.fsk_rx_fifo.len(),
+                        soc.bk4829.fsk_tx_fifo.len(),
+                        soc.bk4829.stations.len(),
+                        (soc.bk4829.regs[0x0C] & (1 << 1)) != 0,
+                        soc.bk4829.is_tx_active(),
+                        soc.bk4829.is_tx_audio_muted(),
+                        soc.bk4829.tone1_hz(),
+                        soc.bk4829.status_led(),
+                        soc.bk1080.tuned_khz(),
+                        soc.bk1080.rssi(),
+                        soc.bk1080.stereo(),
+                        soc.lcd.display_on,
+                        soc.lcd.contrast,
+                        soc.lcd.inverted,
+                        soc.lcd.frame_seq,
+                        soc.spiflash.erases,
+                        soc.spiflash.program_bytes,
+                        soc.spiflash.power_cut_triggered,
+                        soc.nvic_iser,
+                        soc.nvic_ispr,
+                        soc.syst_csr,
+                        soc.syst_rvr,
+                        soc.sysclk_hz,
+                        soc.iwdg_enabled,
+                        soc.iwdg_feeds,
+                        soc.battery_mv,
+                        soc.effective_battery_mv(),
+                        soc.tx_sag_mv(),
+                        soc.mcu_temp_deci_c,
+                        soc.usb_vbus,
+                        soc.charging,
+                        (soc.pwr_csr & (1 << 2)) != 0,
+                        dma_items.join(",")
+                    )
+                }
+                CtlReq::Trace => {
+                    let tr: Vec<String> = cpu.recent_trace().iter().map(|v| v.to_string()).collect();
+                    let ff = match cpu.last_fault_frame {
+                        Some(f) => format!(
+                            "[{}]",
+                            f.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")
+                        ),
+                        None => "null".to_string(),
+                    };
+                    format!(
+                        "{{\"ok\":true,\"pc\":{},\"lr\":{},\"hardfault_count\":{},\"fault_frame\":{},\"trace\":[{}]}}",
+                        cpu.pc,
+                        cpu.lr,
+                        cpu.hardfault_count,
+                        ff,
+                        tr.join(",")
+                    )
+                }
+                CtlReq::SnapshotSave { name } => {
+                    let key = if name.is_empty() { "quick".to_string() } else { name };
+                    snapshots.insert(
+                        key.clone(),
+                        EmuSnapshot {
+                            cpu: cpu.clone(),
+                            sram: soc.sram,
+                            lcd: soc.lcd.clone(),
+                            bk4829: soc.bk4829.clone(),
+                            bk1080: soc.bk1080.clone(),
+                            gpio: soc.gpio,
+                            rtc_bkp: soc.rtc_bkp,
+                            virtual_us: soc.virtual_us,
+                            scb_vtor: soc.scb_vtor,
+                            nvic_iser: soc.nvic_iser,
+                            nvic_ispr: soc.nvic_ispr,
+                            stock_dfu_active: soc.stock_dfu_active,
+                        },
+                    );
+                    format!("{{\"ok\":true,\"name\":\"{}\",\"count\":{}}}", json_escape(&key), snapshots.len())
+                }
+                CtlReq::SnapshotRestore { name } => {
+                    let key = if name.is_empty() { "quick".to_string() } else { name };
+                    if let Some(snap) = snapshots.get(&key) {
+                        cpu = snap.cpu.clone();
+                        soc.sram = snap.sram;
+                        soc.lcd = snap.lcd.clone();
+                        soc.bk4829 = snap.bk4829.clone();
+                        soc.bk1080 = snap.bk1080.clone();
+                        soc.gpio = snap.gpio;
+                        soc.rtc_bkp = snap.rtc_bkp;
+                        soc.virtual_us = snap.virtual_us;
+                        soc.scb_vtor = snap.scb_vtor;
+                        soc.nvic_iser = snap.nvic_iser;
+                        soc.nvic_ispr = snap.nvic_ispr;
+                        soc.stock_dfu_active = snap.stock_dfu_active;
+                        dbg_halted = false;
+                        dbg_halt_reason = "";
+                        format!("{{\"ok\":true,\"name\":\"{}\",\"pc\":{},\"virtual_ms\":{}}}", json_escape(&key), cpu.pc, soc.virtual_us / 1000)
+                    } else {
+                        format!("{{\"ok\":false,\"error\":\"snapshot '{}' not found\"}}", json_escape(&key))
+                    }
+                }
+                CtlReq::SnapshotDel { name } => {
+                    let removed = snapshots.remove(&name).is_some();
+                    format!("{{\"ok\":true,\"removed\":{removed},\"count\":{}}}", snapshots.len())
+                }
+                CtlReq::SnapshotList => {
+                    let names: Vec<String> = snapshots.keys().map(|k| format!("\"{}\"", json_escape(k))).collect();
+                    format!("{{\"ok\":true,\"snapshots\":[{}]}}", names.join(","))
                 }
                 CtlReq::SetBatteryMv { mv } => {
                     soc.set_battery_mv(mv);
@@ -582,6 +1140,65 @@ fn main() {
                     soc.bk4829.set_rf_signal_full(rssi_dbm, carrier, ctcss, dcs);
                     "{\"ok\":true}".to_string()
                 }
+                CtlReq::SetQsb { enabled } => {
+                    soc.bk4829.qsb_fading = enabled;
+                    soc.bk4829.tick_fading(soc.virtual_us / 1000);
+                    format!("{{\"ok\":true,\"qsb_fading\":{enabled}}}")
+                }
+                CtlReq::Bk4829Reg { reg, val } => {
+                    if let Some(v) = val {
+                        soc.bk4829.write_reg_direct(reg, v);
+                    }
+                    let cur = soc.bk4829.regs[(reg & 0x7F) as usize];
+                    format!("{{\"ok\":true,\"reg\":{},\"val\":{}}}", reg & 0x7F, cur)
+                }
+                CtlReq::RfStationAdd { freq_hz, rssi_dbm, ctcss_deci_hz, dcs, label } => {
+                    soc.bk4829.add_station_full(freq_hz, rssi_dbm, ctcss_deci_hz, dcs, label);
+                    format!("{{\"ok\":true,\"stations\":{}}}", soc.bk4829.stations.len())
+                }
+                CtlReq::RfStationDel { freq_hz } => {
+                    let removed = soc.bk4829.remove_station(freq_hz);
+                    format!("{{\"ok\":true,\"removed\":{removed},\"stations\":{}}}", soc.bk4829.stations.len())
+                }
+                CtlReq::RfStationClear => {
+                    soc.bk4829.clear_stations();
+                    "{\"ok\":true,\"stations\":0}".to_string()
+                }
+                CtlReq::RfStationList => {
+                    let items: Vec<String> = soc
+                        .bk4829
+                        .stations
+                        .iter()
+                        .map(|s| {
+                            format!(
+                                "{{\"freq_hz\":{},\"rssi_dbm\":{},\"ctcss\":{},\"dcs\":{},\"label\":\"{}\"}}",
+                                s.freq_hz,
+                                s.rssi_dbm,
+                                s.ctcss,
+                                s.dcs,
+                                json_escape(&s.label)
+                            )
+                        })
+                        .collect();
+                    format!("{{\"ok\":true,\"stations\":[{}]}}", items.join(","))
+                }
+                CtlReq::InjectDtmf { code } => {
+                    let mut sent = 0usize;
+                    for ch in code.chars() {
+                        if soc.bk4829.inject_dtmf(ch) {
+                            sent += 1;
+                        }
+                    }
+                    format!("{{\"ok\":true,\"sent\":{sent}}}")
+                }
+                CtlReq::InjectFsk { data } => {
+                    let words = soc.bk4829.inject_fsk_bytes(&data);
+                    format!("{{\"ok\":true,\"words\":{words}}}")
+                }
+                CtlReq::FskTxDrain => {
+                    let bytes = soc.bk4829.drain_fsk_tx_bytes();
+                    format!("{{\"ok\":true,\"hex\":\"{}\"}}", hex_encode(&bytes))
+                }
                 CtlReq::SetTurbo { turbo: t } => {
                     turbo = t;
                     last_pace_wall = Instant::now();
@@ -593,6 +1210,15 @@ fn main() {
                         buf.push(soc.read_u8(addr.wrapping_add(i as u32)));
                     }
                     format!("{{\"ok\":true,\"hex\":\"{}\"}}", hex_encode(&buf))
+                }
+                CtlReq::Poke { addr, data } => {
+                    let mut written = 0usize;
+                    for (i, &b) in data.iter().enumerate() {
+                        if soc.poke_sram_u8(addr.wrapping_add(i as u32), b) {
+                            written += 1;
+                        }
+                    }
+                    format!("{{\"ok\":true,\"written\":{written}}}")
                 }
                 CtlReq::SerialLog => {
                     let items: Vec<String> = soc
@@ -614,7 +1240,7 @@ fn main() {
             break;
         }
 
-        if !soc.powered {
+        if !soc.powered || dbg_halted {
             thread::sleep(Duration::from_millis(4));
             last_pace_wall = Instant::now();
             continue;
@@ -634,14 +1260,32 @@ fn main() {
         let target_us = soc.virtual_us.wrapping_add(slice_us);
         if soc.stock_dfu_active {
             if soc.step_stock_bootloader(slice_us) {
-                soc.warm_reset_peripherals();
                 cpu.reset(&mut soc);
             }
         } else {
             let mut guard = 0u32;
+            let has_bps = !breakpoints.is_empty();
             while soc.virtual_us < target_us && guard < 300_000 {
+                let was_wfi = cpu.halted_wfi;
+                let cyc_before = soc.virtual_cycles;
                 cpu.step(&mut soc, effective_turbo);
+                let dc = soc.virtual_cycles.wrapping_sub(cyc_before);
+                if was_wfi {
+                    soc.sleep_cycles = soc.sleep_cycles.wrapping_add(dc);
+                } else {
+                    soc.active_cycles = soc.active_cycles.wrapping_add(dc);
+                }
                 guard += 1;
+                if soc.watchpoint_hit.is_some() {
+                    dbg_halted = true;
+                    dbg_halt_reason = "watchpoint";
+                    break;
+                }
+                if has_bps && breakpoints.contains(&(cpu.pc & !1)) {
+                    dbg_halted = true;
+                    dbg_halt_reason = "breakpoint";
+                    break;
+                }
                 if has_wire_traffic && !soc.uart_tx_fifo.is_empty() && (guard & 0x3F) == 0 {
                     // Flush response bytes out to TCP socket immediately!
                     break;

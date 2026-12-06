@@ -39,6 +39,7 @@ CONFIG_SCHEMA: tuple[ConfigSpec, ...] = (
     # Connection & Layout
     ConfigSpec("connection.auto_connect", "bool", True, "Auto-Connect USB", "Attach automatically when a compatible USB radio is plugged in"),
     ConfigSpec("connection.baud", "int", 115200, "Baud Rate", "Serial link baud rate", 9600, 921600),
+    ConfigSpec("emu.lcd_source", "str", "silicon", "Emulator LCD Source", "Direct ST7565 silicon VRAM or RigWire screencap", choices=("silicon", "rigwire")),
     ConfigSpec("ui.show_handset", "bool", True, "Show Handset Stage", "Display interactive 3D radio dock pane"),
     ConfigSpec("ui.mini_mode", "bool", False, "Compact Mini-Dock", "Minimal floating handset mode"),
     ConfigSpec("ui.color_scheme", "str", "dark", "Color Scheme", "Preferred theme", choices=("system", "dark", "light")),

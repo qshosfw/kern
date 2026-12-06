@@ -437,6 +437,8 @@ class HandsetStage(Gtk.Box):
             return bytes(1024), frozenset(self.pressed_keys), "off", False
         if self.runtime.flashing_active or lk.link_mode == "stock_bl":
             return bytes(1024), frozenset(self.pressed_keys), "off", lk.torch_on
+        if lk.link_mode == "booting":
+            return lk.last_fb, frozenset(self.pressed_keys), lk.status_led, lk.torch_on
         if lk.demo_mode:
             led = "tx" if "ptt" in self.pressed_keys else ("rx" if "side2" in self.pressed_keys else "off")
         else:
@@ -543,6 +545,7 @@ class HandsetStage(Gtk.Box):
             (not lk.connected)
             or self.runtime.flashing_active
             or lk.link_mode in ("stock_bl", "powered_off")
+            or (lk.link_mode == "booting" and not lk.emu_backlight_on)
         )
         eff_st = dataclasses.replace(self.runtime.lcd_st, backlight=0) if lcd_off else self.runtime.lcd_st
         self.renderer.paint(
@@ -903,6 +906,48 @@ class HandsetStage(Gtk.Box):
         sec_cfg.append_submenu("Handset Model", m_models)
         sec_cfg.append_submenu("LCD Palette", m_pals)
         menu.append_section(None, sec_cfg)
+
+        # Live Emulator Developer Submenu (only shown when connected to kern-emu)
+        if self.runtime.link.emu_ctl_port:
+            emu_st = self.runtime.link.emu_ctl("status", timeout=0.15) or {}
+            halted = bool(emu_st.get("halted", False))
+
+            def _add_emu(name: str, cb: Callable[[], None]) -> None:
+                a = Gio.SimpleAction.new(name, None)
+                a.connect("activate", lambda *_a: cb())
+                ag.add_action(a)
+
+            _add_emu("emu-fw", lambda: self.runtime.link.emu_switch_boot_mode("firmware"))
+            _add_emu("emu-bl", lambda: self.runtime.link.emu_switch_boot_mode("bootloader"))
+            _add_emu("emu-rec", lambda: self.runtime.link.emu_switch_boot_mode("recovery"))
+            _add_emu("emu-step", lambda: self.runtime.link.emu_ctl("step", count=1))
+            _add_emu("emu-reset", lambda: self.runtime.link.emu_ctl("reset", warm=False))
+
+            act_halt = Gio.SimpleAction.new_stateful("emu-halt", None, GLib.Variant.new_boolean(halted))
+
+            def _on_halt(action: Gio.SimpleAction, _p: Any) -> None:
+                nxt = not halted
+                action.set_state(GLib.Variant.new_boolean(nxt))
+                self.runtime.link.emu_ctl("halt" if nxt else "resume")
+
+            act_halt.connect("activate", _on_halt)
+            ag.add_action(act_halt)
+
+            m_emu = Gio.Menu()
+            m_emu_boot = Gio.Menu()
+            m_emu_boot.append("Boot Firmware", "stage.emu-fw")
+            m_emu_boot.append("Enter Bootloader DFU", "stage.emu-bl")
+            m_emu_boot.append("Boot Safe Recovery", "stage.emu-rec")
+            m_emu.append_section(None, m_emu_boot)
+            m_emu_dbg = Gio.Menu()
+            m_emu_dbg.append("Halt CPU", "stage.emu-halt")
+            m_emu_dbg.append("Single-Step CPU", "stage.emu-step")
+            m_emu_dbg.append("Cold Reset", "stage.emu-reset")
+            m_emu.append_section(None, m_emu_dbg)
+
+            sec_emu = Gio.Menu()
+            sec_emu.append_submenu("Emulator", m_emu)
+            menu.append_section(None, sec_emu)
 
         if self._ctx_popover is not None:
             self._ctx_popover.unparent()

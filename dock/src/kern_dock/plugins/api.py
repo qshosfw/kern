@@ -21,6 +21,7 @@ VALID_CAPABILITIES: frozenset[str] = frozenset(
         "radio.control",
         "fs.read",
         "fs.write",
+        "emu.debug",
         "os.notify",
     }
 )
@@ -96,6 +97,7 @@ class PluginContext:
         icon: str,
         builder: Callable[[], Any],
         *,
+        section: str = "Extensions",
         order: int = 200,
         subtitle: str = "",
     ) -> None:
@@ -105,7 +107,7 @@ class PluginContext:
                 id=f"plugin:{self.plugin_id}:{page_id}",
                 title=title,
                 icon=icon,
-                section="Extensions",
+                section=section,
                 builder=builder,
                 order=order,
                 subtitle=subtitle,
@@ -191,6 +193,61 @@ class PluginContext:
         if be is None:
             return []
         return be.ls(clean)
+
+    def write_kernfs(self, path: str, data: bytes) -> None:
+        self._require("fs.write")
+        clean = self._runtime.security.check_write(path, data)
+        be = self._runtime.link.fs_backend
+        if be is None:
+            raise RuntimeError("No KernFS backend available (radio offline)")
+        be.write_bytes(clean, data)
+
+    def mkdir_kernfs(self, path: str) -> None:
+        self._require("fs.write")
+        from ..core.security import sanitize_kernfs_path
+
+        clean = sanitize_kernfs_path(path)
+        be = self._runtime.link.fs_backend
+        if be is not None and hasattr(be, "mkdir"):
+            be.mkdir(clean)
+
+    def delete_kernfs(self, path: str) -> None:
+        self._require("fs.write")
+        clean = self._runtime.security.check_delete(path)
+        be = self._runtime.link.fs_backend
+        if be is not None and hasattr(be, "rm"):
+            be.rm(clean)
+
+    def play_notes(self, notes: list[tuple[int, int]]) -> None:
+        """Audition a `(freq_hz, duration_ms)` tone sequence through PC speakers."""
+        aud = getattr(self._runtime, "audio", None)
+        if aud is not None and hasattr(aud, "play_headless_notes"):
+            aud.play_headless_notes(notes)
+
+    @property
+    def is_emulated(self) -> bool:
+        self._require("emu.debug")
+        return bool(self._runtime.link.emu_ctl_port)
+
+    def emu_ctl(self, cmd: str, *, timeout: float = 0.5, **params: Any) -> dict[str, Any] | None:
+        self._require("emu.debug")
+        return self._runtime.link.emu_ctl(cmd, timeout=timeout, **params)
+
+    def connect_or_start_emulator(self, *, on_status: Callable[[str], None] | None = None) -> None:
+        self._require("emu.debug")
+        self._runtime.connect_or_start_emulator_async(on_status=on_status)
+
+    def stop_emulator(self, *, on_done: Callable[[bool], None] | None = None) -> None:
+        self._require("emu.debug")
+        self._runtime.stop_emulator_daemon(on_done=on_done)
+
+    def set_emu_lcd_source(self, source: str) -> None:
+        self._require("emu.debug")
+        src = "rigwire" if source == "rigwire" else "silicon"
+        self._runtime.link.emu_lcd_source = src
+        self._runtime.config.set("emu.lcd_source", src)
+        if src == "silicon" and self._runtime.link.connected and self._runtime.link.headless:
+            self._runtime.link.set_headless(False)
 
     def notify(self, title: str, body: str) -> None:
         self._require("os.notify")

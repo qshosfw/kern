@@ -86,6 +86,10 @@ class DockLink:
         self.dav_unmount_cmd: list[str] | None = None
         self.emu_ctl_port: int | None = None
         self.emu_status: dict[str, Any] = {}
+        self.emu_halted: bool = False
+        self.emu_backlight_on: bool = True
+        self.emu_lcd_source: str = "silicon"  # "silicon" (direct ST7565) | "rigwire" (OP_SCREEN_CAPTURE)
+        self.flashing_active: bool = False
         self.powered: bool = True
         self.volume_pct: int = 35
 
@@ -171,7 +175,212 @@ class DockLink:
         """Send a hardware control JSON-RPC command to the bound `kern-emu` instance."""
         if not self.emu_ctl_port:
             return None
-        return self._emu_ctl_call(self.emu_ctl_port, cmd, timeout=timeout, **params)
+        res = self._emu_ctl_call(self.emu_ctl_port, cmd, timeout=timeout, **params)
+        if isinstance(res, dict) and res.get("ok"):
+            if cmd in ("halt", "pause", "step"):
+                self.emu_halted = True
+                fb = self._emu_ctl_call(self.emu_ctl_port, "framebuffer", timeout=0.18)
+                if isinstance(fb, dict) and fb.get("ok") and len(str(fb.get("hex", ""))) == 2048:
+                    self.last_fb = bytes.fromhex(fb["hex"])
+                    self.events.emit("link.frame", {}, source="link")
+            elif cmd in ("resume", "continue", "reset", "set_boot_mode", "load_firmware"):
+                self.emu_halted = False
+            elif "halted" in res:
+                self.emu_halted = bool(res["halted"])
+        return res
+
+    def _stop_rigwire_transport_keep_emu(self) -> None:
+        """Stop the RigWire polling thread and close the TCP serial socket while keeping `emu_ctl_port` live."""
+        self._stop.set()
+        if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.0)
+        self._thread = None
+        with self.lock:
+            if self.client is not None:
+                try:
+                    self.client.close()
+                except Exception:
+                    pass
+                self.client = None
+            self.fs_backend = None
+        self.emu_halted = False
+
+    def _stream_emu_boot_and_reconnect(
+        self,
+        ctl_port: int,
+        target_port: str,
+        target_baud: int,
+        *,
+        restore_turbo: bool = True,
+        max_boot_s: float = 1.65,
+    ) -> None:
+        """
+        Stream live ST7565 boot-splash frames (~30 FPS) and BK4829 boot-jingle tones from
+        `kern-emu` at authentic real-time speed while firmware runs `run_boot_splash()`,
+        keeping the Handset Stage live (`link_mode = "booting"`), then reconnect RigWire cleanly.
+        """
+        t_start = time.monotonic()
+        last_hex = ""
+        last_tone = 0
+        last_probe = 0.0
+        self.emu_backlight_on = False
+        self.last_fb = bytes(1024)
+        self.events.emit("link.frame", {}, source="link")
+        connected_early = False
+        try:
+            while (time.monotonic() - t_start) < max_boot_s and self.powered and self.connected:
+                fb = self._emu_ctl_call(ctl_port, "framebuffer", timeout=0.18)
+                st = self._emu_ctl_call(ctl_port, "status", timeout=0.18)
+                if isinstance(fb, dict) and fb.get("ok"):
+                    bl = bool(fb.get("backlight", False))
+                    disp = bool(fb.get("display", False))
+                    hx = str(fb.get("hex", ""))
+                    changed = (bl != self.emu_backlight_on)
+                    self.emu_backlight_on = bl
+                    if disp and len(hx) == 2048 and hx != last_hex:
+                        last_hex = hx
+                        self.last_fb = bytes.fromhex(hx)
+                        changed = True
+                    if changed:
+                        self.events.emit("link.frame", {}, source="link")
+                if isinstance(st, dict) and st.get("ok"):
+                    self._apply_emu_status(st)
+                    tone = int(st.get("tone1_hz", 0))
+                    pa = bool(st.get("audio_pa", False))
+                    if pa and tone > 0 and tone != last_tone:
+                        last_tone = tone
+                        self.events.emit("link.audio_notes", {"notes": [(tone, 70)]}, source="link")
+                    elif not pa or tone == 0:
+                        last_tone = 0
+                    if st.get("boot_mode") == "bootloader" and (time.monotonic() - t_start) > 0.25:
+                        break
+                # Probe RigWire non-intrusively once splash has had time to finish (~1.05s)
+                now = time.monotonic()
+                if (now - t_start) >= 1.05 and (now - last_probe) >= 0.22:
+                    last_probe = now
+                    try:
+                        cand = rigwire.RigWireClient(target_port, baudrate=target_baud, timeout=0.14)
+                        try:
+                            cand.hello()
+                            cand.close()
+                            connected_early = True
+                            break
+                        except Exception:
+                            try:
+                                cand.close()
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                time.sleep(0.030)
+        finally:
+            self.emu_backlight_on = True
+            if restore_turbo:
+                self._emu_ctl_call(ctl_port, "set_turbo", turbo=True, timeout=0.25)
+
+        if not self.powered or not self.connected:
+            return
+        for _ in range(6):
+            try:
+                self.connect(target_port, baud=target_baud)
+                return
+            except Exception:
+                if connected_early:
+                    time.sleep(0.08)
+                else:
+                    time.sleep(0.18)
+
+    def emu_cold_boot(self) -> dict[str, Any] | None:
+        """Cold-boot a connected `kern-emu` at real-time speed while streaming the boot splash & jingle live."""
+        if not self.emu_ctl_port or not self.port:
+            return None
+        ctl_port = self.emu_ctl_port
+        target_port = self.port
+        target_baud = self.baud
+        was_turbo = bool(self.emu_status.get("turbo", True))
+        self._stop_rigwire_transport_keep_emu()
+        self.powered = True
+        self.connected = True
+        self.emu_ctl_port = ctl_port
+        self.link_mode = "booting"
+        # Drop to real-time 1x pacing before reset so the boot splash animates authentically
+        self._emu_ctl_call(ctl_port, "set_turbo", turbo=False, timeout=0.25)
+        res = self._emu_ctl_call(ctl_port, "reset", warm=False, timeout=0.6)
+        if not (isinstance(res, dict) and res.get("ok")):
+            if was_turbo:
+                self._emu_ctl_call(ctl_port, "set_turbo", turbo=True, timeout=0.25)
+            return res
+        self._emit_log("Cold-booting emulator (streaming live boot splash & jingle)…")
+        self.events.emit("link.telemetry", self.status_snapshot(), source="link")
+        threading.Thread(
+            target=self._stream_emu_boot_and_reconnect,
+            args=(ctl_port, target_port, target_baud),
+            kwargs={"restore_turbo": was_turbo},
+            daemon=True,
+            name="kern-dock-emu-coldboot",
+        ).start()
+        return res
+
+    def emu_switch_boot_mode(self, mode: str) -> dict[str, Any] | None:
+        """Switch a connected `kern-emu` instance to `firmware`, `bootloader`, or `recovery` and reconnect."""
+        if not self.emu_ctl_port or not self.port:
+            return None
+        ctl_port = self.emu_ctl_port
+        target_port = self.port
+        target_baud = self.baud
+        was_turbo = bool(self.emu_status.get("turbo", True))
+        self._stop_rigwire_transport_keep_emu()
+        self.powered = True
+        self.connected = True
+        self.emu_ctl_port = ctl_port
+        self.link_mode = "booting"
+        if mode != "bootloader":
+            self._emu_ctl_call(ctl_port, "set_turbo", turbo=False, timeout=0.25)
+        res = self._emu_ctl_call(ctl_port, "set_boot_mode", mode=mode, timeout=0.6)
+        if not (isinstance(res, dict) and res.get("ok")):
+            if was_turbo:
+                self._emu_ctl_call(ctl_port, "set_turbo", turbo=True, timeout=0.25)
+            return res
+        self._emit_log(f"Emulator switched to {res.get('boot_mode', mode)} · streaming boot…")
+        self.events.emit("link.telemetry", self.status_snapshot(), source="link")
+        threading.Thread(
+            target=self._stream_emu_boot_and_reconnect,
+            args=(ctl_port, target_port, target_baud),
+            kwargs={"restore_turbo": was_turbo, "max_boot_s": 0.35 if mode == "bootloader" else 1.65},
+            daemon=True,
+            name="kern-dock-emu-boot",
+        ).start()
+        return res
+
+    def emu_hot_load_firmware(self, path: str) -> dict[str, Any] | None:
+        """Hot-load an ELF/BIN/packed BIN directly into `kern-emu` flash and cold-boot into firmware."""
+        if not self.emu_ctl_port or not self.port:
+            return None
+        ctl_port = self.emu_ctl_port
+        target_port = self.port
+        target_baud = self.baud
+        was_turbo = bool(self.emu_status.get("turbo", True))
+        self._stop_rigwire_transport_keep_emu()
+        self.powered = True
+        self.connected = True
+        self.emu_ctl_port = ctl_port
+        self.link_mode = "booting"
+        self._emu_ctl_call(ctl_port, "set_turbo", turbo=False, timeout=0.25)
+        res = self._emu_ctl_call(ctl_port, "load_firmware", path=path, timeout=1.5)
+        if not (isinstance(res, dict) and res.get("ok")):
+            if was_turbo:
+                self._emu_ctl_call(ctl_port, "set_turbo", turbo=True, timeout=0.25)
+            return res
+        self._emit_log(f"Hot-loaded firmware ({res.get('size', 0):,} B) into emulator · streaming boot…")
+        self.events.emit("link.telemetry", self.status_snapshot(), source="link")
+        threading.Thread(
+            target=self._stream_emu_boot_and_reconnect,
+            args=(ctl_port, target_port, target_baud),
+            kwargs={"restore_turbo": was_turbo},
+            daemon=True,
+            name="kern-dock-emu-load",
+        ).start()
+        return res
 
     def _apply_emu_status(self, st: dict[str, Any]) -> bool:
         """Merge live silicon pin & telemetry status from `kern-emu`. Returns True if visual state changed."""
@@ -195,6 +404,8 @@ class DockLink:
             self.last_telemetry["boot_mode"] = str(st["boot_mode"])
         if "powered" in st:
             self.powered = bool(st["powered"])
+        if "halted" in st:
+            self.emu_halted = bool(st["halted"])
         if "volume_pct" in st:
             self.volume_pct = int(st["volume_pct"])
         for k in ("stack_peak_used", "hardfault_count", "flash_erases", "flash_program_bytes", "tx_active", "mips"):
@@ -290,6 +501,15 @@ class DockLink:
             return
 
         self.emu_ctl_port = self._resolve_emu_ctl_port(port)
+        if self.emu_ctl_port:
+            st = self.emu_ctl("status", timeout=0.35)
+            if isinstance(st, dict) and st.get("ok"):
+                if not st.get("powered", True):
+                    self.emu_ctl("set_power_knob", powered=True, volume_pct=35, timeout=0.35)
+                    time.sleep(0.12)
+                if st.get("halted", False):
+                    self.emu_ctl("resume", timeout=0.35)
+                    time.sleep(0.05)
 
         with self.lock:
             last_err: Exception | None = None
@@ -360,6 +580,11 @@ class DockLink:
             self.torch_on = bool(telem.get("flashlight", False))
             self.keypad_locked = bool(telem.get("keypad_locked", False))
             self.headless = bool(telem.get("headless", False))
+            if self.emu_ctl_port and self.emu_lcd_source == "silicon" and cli is not None:
+                try:
+                    self.headless = bool(cli.set_headless(0))
+                except Exception:
+                    pass
             led_map = {0: "off", 1: "tx", 2: "rx", 3: "orange"}
             self.status_led = led_map.get(int(telem.get("status_led_raw", 0)) & 0x03, "off")
             self.bk4829_gpio = int(telem.get("bk4829_gpio", 0))
@@ -467,13 +692,9 @@ class DockLink:
         if self.connected and self.emu_ctl_port and self.link_mode == "stock_bl":
             label = REBOOT_MODES[mode][0]
             self.security.record("system", "reboot", "allow", f"emu_bl mode={mode}")
-            chord = "ptt" if mode == REBOOT_BOOTLOADER else ("side1+side2" if mode == REBOOT_RECOVERY else None)
-            params: dict[str, Any] = {"warm": False}
-            if chord:
-                params["chord"] = chord
-                params["hold_ms"] = 1500
-            self.emu_ctl("reset", **params)
-            self._emit_log(f"{label} via emulator hardware reset")
+            mode_name = "bootloader" if mode == REBOOT_BOOTLOADER else ("recovery" if mode == REBOOT_RECOVERY else "firmware")
+            self.emu_ctl("set_boot_mode", mode=mode_name)
+            self._emit_log(f"{label} via emulator boot switcher ({mode_name})")
             if mode != REBOOT_BOOTLOADER:
                 self.disconnect(reason=label)
             return
@@ -760,19 +981,21 @@ class DockLink:
         elif self.powered and not was_powered and self.port:
             boot_mode = (res or {}).get("boot_mode", "firmware")
             self._emit_log(f"Emulator powered ON (vol {self.volume_pct}%, {boot_mode})")
+            ctl_port = self.emu_ctl_port
             target_port = self.port
             target_baud = self.baud
-
-            def _reconnect_after_power_on() -> None:
-                time.sleep(0.28)
-                for _attempt in range(3):
-                    try:
-                        self.connect(target_port, baud=target_baud)
-                        return
-                    except Exception:
-                        time.sleep(0.25)
-
-            threading.Thread(target=_reconnect_after_power_on, daemon=True, name="kern-dock-poweron").start()
+            was_turbo = bool(self.emu_status.get("turbo", True))
+            self.link_mode = "booting"
+            self.events.emit("link.telemetry", self.status_snapshot(), source="link")
+            if boot_mode != "bootloader":
+                self._emu_ctl_call(ctl_port, "set_turbo", turbo=False, timeout=0.25)
+            threading.Thread(
+                target=self._stream_emu_boot_and_reconnect,
+                args=(ctl_port, target_port, target_baud),
+                kwargs={"restore_turbo": was_turbo, "max_boot_s": 0.35 if boot_mode == "bootloader" else 1.65},
+                daemon=True,
+                name="kern-dock-poweron",
+            ).start()
         else:
             self.events.emit("link.telemetry", self.status_snapshot(), source="link")
 
@@ -1008,7 +1231,55 @@ class DockLink:
             chg = (args[2].lower() not in ("0", "off", "false")) if len(args) > 2 else False
             res = self.emu_ctl("set_usb", connected=conn, charging=chg)
             return f"USB VBUS={'ON' if conn else 'OFF'} charging={'ON' if chg else 'OFF'}" if res and res.get("ok") else "Failed"
-        return "Usage: emu <status|temp <C>|batt <mV>|rf <dBm> [0|1]|brownout <0|1>|powercut <N|off>|torch <0|1>|chord <keys>|reset [warm|cold] [chord]|usb <0|1> [chg]>"
+        if sub == "boot" and len(args) > 1:
+            mode = args[1].lower()
+            res = self.emu_ctl("set_boot_mode", mode=mode)
+            return f"Boot mode switched to {res.get('boot_mode')}" if res and res.get("ok") else "Failed"
+        if sub == "halt":
+            res = self.emu_ctl("halt")
+            return f"CPU halted at PC=0x{int(res.get('pc', 0)):08X}" if res and res.get("ok") else "Failed"
+        if sub == "resume":
+            res = self.emu_ctl("resume")
+            return f"CPU resumed from PC=0x{int(res.get('pc', 0)):08X}" if res and res.get("ok") else "Failed"
+        if sub == "step":
+            cnt = int(args[1]) if len(args) > 1 and args[1].isdigit() else 1
+            res = self.emu_ctl("step", count=cnt)
+            return f"Stepped {cnt}: PC=0x{int(res.get('pc', 0)):08X} LR=0x{int(res.get('lr', 0)):08X} MSP=0x{int(res.get('msp', 0)):08X}" if res and res.get("ok") else "Failed"
+        if sub == "regs":
+            res = self.emu_ctl("regs")
+            if not res or not res.get("ok"):
+                return "Failed"
+            rs = res.get("r", [])
+            r_str = " ".join(f"R{i}={int(v):08X}" for i, v in enumerate(rs[:8]))
+            return (
+                f"PC=0x{int(res.get('pc', 0)):08X} LR=0x{int(res.get('lr', 0)):08X} "
+                f"MSP=0x{int(res.get('msp', 0)):08X} xPSR=0x{int(res.get('xpsr', 0)):08X} "
+                f"{'[HALTED:' + str(res.get('halt_reason', '')) + ']' if res.get('halted') else '[RUN]'}\n  {r_str}"
+            )
+        if sub == "bp" and len(args) > 1:
+            op_bp = args[1].lower()
+            if op_bp == "clear":
+                res = self.emu_ctl("bp_clear")
+                return "Breakpoints cleared" if res and res.get("ok") else "Failed"
+            if op_bp == "list":
+                res = self.emu_ctl("bp_list")
+                bps = [f"0x{int(a):08X}" for a in (res or {}).get("breakpoints", [])]
+                return "Breakpoints: " + (", ".join(bps) if bps else "(none)")
+            if op_bp in ("add", "del") and len(args) > 2:
+                res = self.emu_ctl(f"bp_{op_bp}", addr=args[2])
+                bps = [f"0x{int(a):08X}" for a in (res or {}).get("breakpoints", [])]
+                return "Breakpoints: " + (", ".join(bps) if bps else "(none)")
+        if sub == "peek" and len(args) > 1:
+            length = int(args[2]) if len(args) > 2 and args[2].isdigit() else 32
+            res = self.emu_ctl("peek", addr=args[1], len=length)
+            return str(res.get("hex", "")) if res and res.get("ok") else "Failed"
+        if sub == "poke" and len(args) > 2:
+            res = self.emu_ctl("poke", addr=args[1], hex=args[2])
+            return f"Wrote {res.get('written', 0)} byte(s) to SRAM" if res and res.get("ok") else "Failed"
+        if sub == "load" and len(args) > 1:
+            res = self.emu_ctl("load_firmware", path=" ".join(args[1:]))
+            return f"Loaded firmware ({res.get('size', 0)} B, VTOR=0x{int(res.get('vtor', 0)):08X})" if res and res.get("ok") else f"Failed: {(res or {}).get('error', '')}"
+        return "Usage: emu <status|boot <fw|bl|rec>|halt|resume|step [N]|regs|bp <add|del|clear|list>|peek|poke|load <path>|temp|batt|rf|brownout|powercut|torch|chord|reset|usb>"
 
     # --- WebDAV OS Mount ---
     def start_dav(self, http_port: int = 8765, read_only: bool | None = None) -> str:
@@ -1108,7 +1379,7 @@ class DockLink:
                 if vis_changed:
                     self.events.emit("link.frame", {}, source="link")
                 self.events.emit("link.telemetry", self.status_snapshot(), source="link")
-                if st.get("boot_mode") == "firmware":
+                if st.get("boot_mode") == "firmware" and not self.flashing_active:
                     self._emit_log("Emulator exited bootloader into application firmware")
                     self.disconnect(reason="Bootloader exited into firmware")
                     break
@@ -1128,14 +1399,22 @@ class DockLink:
         last_radio = 0.0
         last_audio = 0.0
         while not self._stop.is_set() and self.connected:
+            if self.emu_ctl_port and self.emu_halted:
+                # CPU is paused in debugger — stay connected cleanly without timing out RigWire!
+                self._stop.wait(0.12)
+                continue
             t_frame = time.monotonic()
             try:
+                use_silicon_lcd = bool(self.emu_ctl_port) and self.emu_lcd_source == "silicon" and not self.headless
                 with self.lock:
                     if not self.client:
                         break
                     self._drain_priority_cmds()
-                    fb = self.client.screencap(on_between_chunks=self._drain_priority_cmds, pipeline=1, delta=True)
-                    self.rtt_ms = self.client.last_rtt_ms
+                    if not use_silicon_lcd:
+                        fb = self.client.screencap(on_between_chunks=self._drain_priority_cmds, pipeline=1, delta=True)
+                        self.rtt_ms = self.client.last_rtt_ms
+                    else:
+                        fb = b""
                     if self.headless and (time.monotonic() - last_audio) >= 0.025:
                         last_audio = time.monotonic()
                         try:
@@ -1144,6 +1423,15 @@ class DockLink:
                                 self.events.emit("link.audio_notes", {"notes": notes}, source="link")
                         except Exception:
                             pass
+                if use_silicon_lcd and self.emu_ctl_port:
+                    t_fb0 = time.monotonic()
+                    fb_res = self._emu_ctl_call(self.emu_ctl_port, "framebuffer", timeout=0.18)
+                    self.rtt_ms = (time.monotonic() - t_fb0) * 1000.0
+                    if isinstance(fb_res, dict) and fb_res.get("ok"):
+                        self.emu_backlight_on = bool(fb_res.get("backlight", True))
+                        hx = str(fb_res.get("hex", ""))
+                        if len(hx) == 2048:
+                            fb = bytes.fromhex(hx)
                 consec_fail = 0
                 if len(fb) == 1024:
                     changed = fb != self.last_fb
@@ -1151,6 +1439,25 @@ class DockLink:
                     frames += 1
                     if changed:
                         self.events.emit("link.frame", {}, source="link")
+            except TimeoutError:
+                if self.emu_ctl_port:
+                    if self.emu_halted:
+                        consec_fail = 0
+                        continue
+                    st_chk = self._emu_ctl_call(self.emu_ctl_port, "status", timeout=0.20)
+                    if isinstance(st_chk, dict) and st_chk.get("ok") and st_chk.get("halted"):
+                        self.emu_halted = True
+                        consec_fail = 0
+                        continue
+                self.error_count += 1
+                consec_fail += 1
+                if consec_fail >= 12:
+                    if not self._stop.is_set():
+                        self.disconnect(reason="Radio stopped responding")
+                    break
+                self._wake_ev.wait(min(0.50, 0.10 * consec_fail))
+                self._wake_ev.clear()
+                continue
             except OSError:
                 if not self._stop.is_set():
                     self.disconnect(reason="Radio disconnected (USB link lost)")
@@ -1171,6 +1478,12 @@ class DockLink:
                 if recovered:
                     consec_fail = 0
                 else:
+                    if self.emu_ctl_port:
+                        st_chk = self._emu_ctl_call(self.emu_ctl_port, "status", timeout=0.20)
+                        if isinstance(st_chk, dict) and st_chk.get("ok") and st_chk.get("halted"):
+                            self.emu_halted = True
+                            consec_fail = 0
+                            continue
                     self.error_count += 1
                     consec_fail += 1
                     if consec_fail >= 12:

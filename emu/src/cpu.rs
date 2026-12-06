@@ -12,6 +12,7 @@ const FLAG_C: u32 = 1 << 29;
 const FLAG_V: u32 = 1 << 28;
 const FLAG_T: u32 = 1 << 24;
 
+#[derive(Clone)]
 pub struct CortexM0Plus {
     pub r: [u32; 13],
     pub msp: u32,
@@ -27,6 +28,11 @@ pub struct CortexM0Plus {
     pub min_msp: u32,
     /// Number of HardFault exceptions entered since reset.
     pub hardfault_count: u32,
+    /// 64-entry zero-overhead circular branch / exception PC ring buffer for live crash forensics.
+    pub trace_buf: [u32; 64],
+    pub trace_head: usize,
+    /// Last HardFault stacked register frame `[r0, r1, r2, r3, r12, lr, pc, xpsr]`.
+    pub last_fault_frame: Option<[u32; 8]>,
 }
 
 impl CortexM0Plus {
@@ -44,6 +50,9 @@ impl CortexM0Plus {
             total_insns: 0,
             min_msp: 0x2000_4000,
             hardfault_count: 0,
+            trace_buf: [0; 64],
+            trace_head: 0,
+            last_fault_frame: None,
         };
         cpu.reset(soc);
         cpu
@@ -67,6 +76,29 @@ impl CortexM0Plus {
             0x2000_4000
         };
         self.hardfault_count = 0;
+        self.trace_buf = [0; 64];
+        self.trace_head = 0;
+        self.last_fault_frame = None;
+    }
+
+    #[inline(always)]
+    pub fn record_trace(&mut self, pc: u32) {
+        self.trace_buf[self.trace_head & 63] = pc & !1;
+        self.trace_head = self.trace_head.wrapping_add(1);
+    }
+
+    /// Return up to 64 recent branch/call/exception PCs in chronological order.
+    pub fn recent_trace(&self) -> Vec<u32> {
+        let count = self.trace_head.min(64);
+        let start = self.trace_head.saturating_sub(count);
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let v = self.trace_buf[(start + i) & 63];
+            if v != 0 {
+                out.push(v);
+            }
+        }
+        out
     }
 
     /// Peak hardware stack bytes consumed below `0x2000_4000` since reset.
@@ -211,12 +243,18 @@ impl CortexM0Plus {
             return;
         }
         self.pc = target & !1;
+        self.record_trace(self.pc);
     }
 
     pub fn enter_exception(&mut self, soc: &mut Py32Soc, exc_num: u32) {
         self.halted_wfi = false;
+        self.record_trace(self.pc);
         if exc_num == 3 {
             self.hardfault_count = self.hardfault_count.saturating_add(1);
+            self.last_fault_frame = Some([
+                self.r[0], self.r[1], self.r[2], self.r[3],
+                self.r[12], self.lr, self.pc, self.xpsr,
+            ]);
         }
         let from_handler = self.ipsr() != 0;
         let frame_use_psp = !from_handler && (self.control & 2) != 0;

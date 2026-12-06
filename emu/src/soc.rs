@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use crate::board::{Bk4829Chip, FlashInitMode, KeypadMatrix, Py25q16Flash, St7565Panel};
+use crate::board::{Bk1080Chip, Bk4829Chip, FlashInitMode, KeypadMatrix, Py25q16Flash, St7565Panel};
 
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_LEN: usize = 128 * 1024;
@@ -159,6 +159,7 @@ pub struct Py32Soc {
     pub flash_key_step: u8,
     pub has_external_bootloader: bool,
     pub stock_dfu_active: bool,
+    pub stock_dfu_packed_xor: bool,
     pub stock_dfu_last_beacon_us: u64,
     pub stock_dfu_pages_written: u32,
     pub stock_dfu_last_write_us: u64,
@@ -172,12 +173,18 @@ pub struct Py32Soc {
     pub rssi_dbm: i16,
     pub carrier: bool,
 
-    // TIM2
+    // TIM2 / TIM3 / TIM14 (PWM backlight & timing) & IWDG watchdog
     pub tim2_cr1: u32,
     pub tim2_psc: u32,
     pub tim2_arr: u32,
     pub tim2_cnt_base_us: u64,
     pub tim2_cnt_offset: u32,
+    pub tim3_arr: u32,
+    pub tim3_ccr: [u32; 4],
+    pub tim14_arr: u32,
+    pub tim14_ccr1: u32,
+    pub iwdg_enabled: bool,
+    pub iwdg_feeds: u64,
 
     // CRC32 (MPEG-2 0x04C11DB7) & Hardware 32-bit Divider (`DIV` @ 0x4002_3800)
     pub crc_dr: u32,
@@ -248,8 +255,16 @@ pub struct Py32Soc {
     pub lcd: St7565Panel,
     pub spiflash: Py25q16Flash,
     pub bk4829: Bk4829Chip,
+    pub bk1080: Bk1080Chip,
     pub keypad: KeypadMatrix,
     pub boot_vector_base: u32,
+    /// Hardware SRAM data watchpoints: `(addr, len, mode)` where bit0=read, bit1=write.
+    pub watchpoints: Vec<(u32, u32, u8)>,
+    /// Latched watchpoint trigger `(addr, value, is_write)`.
+    pub watchpoint_hit: Option<(u32, u32, bool)>,
+    /// Execution profiling counters for live CPU load %.
+    pub active_cycles: u64,
+    pub sleep_cycles: u64,
 }
 
 impl Py32Soc {
@@ -337,6 +352,7 @@ impl Py32Soc {
             flash_key_step: 0,
             has_external_bootloader,
             stock_dfu_active: false,
+            stock_dfu_packed_xor: false,
             stock_dfu_last_beacon_us: 0,
             stock_dfu_pages_written: 0,
             stock_dfu_last_write_us: 0,
@@ -354,6 +370,12 @@ impl Py32Soc {
             tim2_arr: 0xFFFF_FFFF,
             tim2_cnt_base_us: 0,
             tim2_cnt_offset: 0,
+            tim3_arr: 1000,
+            tim3_ccr: [0; 4],
+            tim14_arr: 1000,
+            tim14_ccr1: 0,
+            iwdg_enabled: false,
+            iwdg_feeds: 0,
             crc_dr: 0xFFFF_FFFF,
             crc_idr: 0,
             div_dend: 0,
@@ -408,8 +430,13 @@ impl Py32Soc {
             lcd: St7565Panel::new(),
             spiflash,
             bk4829: Bk4829Chip::new(),
+            bk1080: Bk1080Chip::new(),
             keypad: KeypadMatrix::new(),
             boot_vector_base,
+            watchpoints: Vec::new(),
+            watchpoint_hit: None,
+            active_cycles: 0,
+            sleep_cycles: 0,
         };
         soc.rtc_bkp[1] = 1 << 5; // RTC CRL_RTOFF ready
         Ok(soc)
@@ -450,15 +477,106 @@ impl Py32Soc {
         // RebootMode::Bootloader = 1 stored in RTC backup register low nibble
         let rtc_bl = (self.rtc_bkp[10] & 0xFFFF_0000) == 0x4B52_0000 && (self.rtc_bkp[10] & 0xFF) == 1;
         if ptt_only || rtc_bl {
+            // Consume one-shot RTC bootloader tag so subsequent resets do not stay trapped in DFU!
+            if rtc_bl {
+                self.rtc_bkp[10] = 0;
+            }
             self.stock_dfu_active = true;
+            self.stock_dfu_packed_xor = false;
             self.stock_dfu_last_beacon_us = 0;
             self.stock_dfu_rx.clear();
+            self.uart_tx_fifo.clear();
             // Turn on flashlight LED (PC13) just like stock Quansheng bootloader
             self.gpio[2].odr |= 1 << 13;
             self.lcd.reset();
             self.serial_lines.push_back("[BL] Quansheng Stock Bootloader 7.02.02 DFU Mode".to_string());
         } else {
             self.stock_dfu_active = false;
+        }
+    }
+
+    /// Deterministically switch emulator boot mode (`"firmware"`, `"bootloader"`, or `"recovery"`).
+    /// Always clears stale UART/SRAM/RTC state so mode transitions are instantaneous and reliable.
+    pub fn force_boot_mode(&mut self, mode: &str) {
+        self.keypad.release_all();
+        self.sram.fill(0);
+        self.rtc_bkp = [0; 32];
+        self.rtc_bkp[1] = 1 << 5;
+        self.rcc_csr = 1 << 27;
+        self.uart_tx_fifo.clear();
+        self.uart_rx_fifo.clear();
+        self.stock_dfu_rx.clear();
+        self.stock_dfu_pages_written = 0;
+        self.stock_dfu_last_write_us = 0;
+        self.stock_dfu_packed_xor = false;
+        self.lcd.reset();
+        self.usart1_rx_dr = None;
+        self.nvic_iser = 0;
+        self.nvic_ispr = 0;
+        self.pendsv_pending = false;
+        self.systick_pending = false;
+        self.warm_reset_requested = false;
+        match mode {
+            "bootloader" | "bl" | "dfu" => {
+                self.has_external_bootloader = false;
+                self.stock_dfu_active = true;
+                self.stock_dfu_last_beacon_us = 0;
+                self.gpio[2].odr |= 1 << 13;
+                self.serial_lines.push_back("[BL] Quansheng Stock Bootloader 7.02.02 DFU Mode".to_string());
+            }
+            "recovery" | "safe" => {
+                self.stock_dfu_active = false;
+                self.gpio[2].odr &= !(1 << 13);
+                let now_ms = self.virtual_us / 1000;
+                self.keypad.press_for_ms(0, 1500, now_ms); // side1
+                self.keypad.press_for_ms(1, 1500, now_ms); // side2
+                self.scb_vtor = self.boot_vector_base;
+                self.serial_lines.push_back("[EMU] Cold boot into Safe Recovery (Side1+Side2)".to_string());
+            }
+            _ => {
+                self.stock_dfu_active = false;
+                self.gpio[2].odr &= !(1 << 13);
+                self.scb_vtor = self.boot_vector_base;
+                self.serial_lines.push_back("[EMU] Cold boot into Application Firmware".to_string());
+            }
+        }
+    }
+
+    /// Hot-load a firmware image (ELF, raw `.bin`, or `pack.py` XOR-packed `.bin`) into flash
+    /// and reset cleanly into application firmware.
+    pub fn load_firmware_bytes(&mut self, img: &[u8]) -> std::io::Result<u32> {
+        let mut unpacked: Vec<u8>;
+        let src: &[u8] = if img.len() >= 8 && &img[0..4] != b"\x7FELF" && !is_valid_armv6m_vectors(img) {
+            let mut probe = [0u8; 16];
+            let n = img.len().min(16);
+            probe[..n].copy_from_slice(&img[..n]);
+            qs_bl_obfuscate(&mut probe[..n]);
+            if is_valid_armv6m_vectors(&probe[..n]) {
+                unpacked = img.to_vec();
+                qs_bl_obfuscate(&mut unpacked);
+                &unpacked
+            } else {
+                img
+            }
+        } else {
+            img
+        };
+
+        self.flash[APP_FLASH_OFFSET..FLASH_LEN].fill(0xFF);
+        let vtor = load_firmware_into_flash(&mut self.flash, src)?;
+        self.boot_vector_base = vtor;
+        self.has_external_bootloader = false;
+        self.force_boot_mode("firmware");
+        Ok(vtor)
+    }
+
+    /// Safe developer SRAM poke (`0x2000_0000..0x2000_4000`).
+    pub fn poke_sram_u8(&mut self, addr: u32, val: u8) -> bool {
+        if addr >= SRAM_BASE && ((addr - SRAM_BASE) as usize) < SRAM_LEN {
+            self.sram[(addr - SRAM_BASE) as usize] = val;
+            true
+        } else {
+            false
         }
     }
 
@@ -576,10 +694,30 @@ impl Py32Soc {
                     //   [10..12] u16 total_pages
                     //   [16..]  page bytes (up to 256B; body[16..plen])
                     let page_idx = u16::from_le_bytes([body[8], body[9]]) as usize;
-                    let data = &body[16..plen];
+                    let mut page_buf = body[16..plen].to_vec();
+                    if page_idx == 0 {
+                        // Erase app flash region before programming page 0 so trailing stale bytes never survive
+                        self.flash[APP_FLASH_OFFSET..FLASH_LEN].fill(0xFF);
+                        self.boot_vector_base = FLASH_BASE + APP_FLASH_OFFSET as u32;
+                        self.has_external_bootloader = false;
+                        // Auto-detect `pack.py` XOR-obfuscated firmware (`firmware_packed.bin`) vs raw binary
+                        self.stock_dfu_packed_xor = false;
+                        if page_buf.len() >= 8 && !is_valid_armv6m_vectors(&page_buf) {
+                            let mut probe = [0u8; 16];
+                            let n = page_buf.len().min(16);
+                            probe[..n].copy_from_slice(&page_buf[..n]);
+                            qs_bl_obfuscate(&mut probe[..n]);
+                            if is_valid_armv6m_vectors(&probe[..n]) {
+                                self.stock_dfu_packed_xor = true;
+                            }
+                        }
+                    }
+                    if self.stock_dfu_packed_xor {
+                        qs_bl_obfuscate(&mut page_buf);
+                    }
                     let dst = APP_FLASH_OFFSET + page_idx * 256;
-                    if dst + data.len() <= FLASH_LEN {
-                        self.flash[dst..dst + data.len()].copy_from_slice(data);
+                    if dst + page_buf.len() <= FLASH_LEN {
+                        self.flash[dst..dst + page_buf.len()].copy_from_slice(&page_buf);
                     }
                     // Physical Quansheng bootloader blinks PC13 flashlight during active page writes
                     self.stock_dfu_pages_written = self.stock_dfu_pages_written.wrapping_add(1);
@@ -600,13 +738,8 @@ impl Py32Soc {
                     self.emit_qs_bl_frame(&rep);
                 }
                 0x05DD => {
-                    // Reboot out of stock DFU into firmware
-                    self.stock_dfu_active = false;
-                    self.stock_dfu_pages_written = 0;
-                    self.stock_dfu_last_write_us = 0;
-                    self.gpio[2].odr &= !(1 << 13);
-                    self.rtc_bkp[10] = 0;
-                    self.keypad.release_all();
+                    // Clean reboot out of stock DFU into newly flashed application firmware
+                    self.force_boot_mode("firmware");
                     self.serial_lines.push_back("[BL] Rebooting into application firmware".to_string());
                     return true;
                 }
@@ -714,6 +847,9 @@ impl Py32Soc {
             let add_us = self.virtual_us_rem_cycles / c_per_us;
             self.virtual_us_rem_cycles %= c_per_us;
             self.virtual_us = self.virtual_us.wrapping_add(add_us as u64);
+            if self.bk4829.qsb_fading {
+                self.bk4829.tick_fading(self.virtual_us / 1000);
+            }
         }
 
         // Advance SysTick when enabled (bit 0)
@@ -843,6 +979,11 @@ impl Py32Soc {
         let scl = self.gpio[1].pin_out_high(8);
         let sda = self.gpio[1].pin_out_high(9);
         self.bk4829.on_pins(csn, scl, sda);
+
+        // BK1080 FM Broadcast I2C: PF5 = SCL, PF6 = SDA
+        let fm_scl = self.gpio[5].pin_out_high(5);
+        let fm_sda = self.gpio[5].pin_out_high(6);
+        self.bk1080.on_pins(fm_scl, fm_sda);
     }
 
     fn peek_mem_byte(&self, addr: u32) -> u8 {
@@ -854,9 +995,40 @@ impl Py32Soc {
         }
     }
 
+    /// Realistic 50-ohm RF PA battery voltage sag in mV while transmitting.
+    pub fn tx_sag_mv(&self) -> u16 {
+        if !self.bk4829.is_tx_active() {
+            return 0;
+        }
+        let bias = self.bk4829.pa_bias() as u32;
+        (60 + (bias * 260) / 255) as u16
+    }
+
+    /// Live battery voltage seen by ADC1 (nominal voltage minus active PA TX load sag).
+    pub fn effective_battery_mv(&self) -> u16 {
+        self.battery_mv.saturating_sub(self.tx_sag_mv()).max(5400)
+    }
+
+    /// Hardware PWM backlight duty cycle (`0..=100%`) derived from `TIM3`/`TIM14` or GPIO fallback.
+    pub fn backlight_pwm_pct(&self) -> u8 {
+        if self.tim3_arr > 0 {
+            let max_ccr = self.tim3_ccr.iter().copied().max().unwrap_or(0);
+            if max_ccr > 0 {
+                return ((max_ccr.min(self.tim3_arr) * 100) / self.tim3_arr) as u8;
+            }
+        }
+        if self.tim14_arr > 0 && self.tim14_ccr1 > 0 {
+            return ((self.tim14_ccr1.min(self.tim14_arr) * 100) / self.tim14_arr) as u8;
+        }
+        if self.backlight_on() { 100 } else { 0 }
+    }
+
     fn adc_sample_channel(&self, ch: u32) -> u32 {
         match ch {
-            8 => self.battery_adc_raw as u32,
+            8 => {
+                let eff_mv = self.effective_battery_mv() as u32;
+                ((eff_mv * 2227) / 7600).min(4095)
+            }
             16 => self.temp_adc_raw as u32,
             17 => 1489, // 1.20V @ 3.30V VDDA
             _ => 2048,
@@ -973,11 +1145,30 @@ impl Py32Soc {
     }
 
     #[inline]
+    fn check_watchpoint(&mut self, addr: u32, size: u32, val: u32, is_write: bool) {
+        if self.watchpoints.is_empty() || self.watchpoint_hit.is_some() {
+            return;
+        }
+        let bit = if is_write { 2 } else { 1 };
+        let end = addr.saturating_add(size);
+        for &(wa, wlen, mode) in &self.watchpoints {
+            if (mode & bit) != 0 && addr < wa.saturating_add(wlen) && end > wa {
+                self.watchpoint_hit = Some((addr, val, is_write));
+                break;
+            }
+        }
+    }
+
+    #[inline]
     pub fn read_u8(&mut self, addr: u32) -> u8 {
         match addr {
             0x0000_0000..=0x0001_FFFF => self.flash[addr as usize],
             0x0800_0000..=0x0801_FFFF => self.flash[(addr - FLASH_BASE) as usize],
-            0x2000_0000..=0x2000_3FFF => self.sram[(addr - SRAM_BASE) as usize],
+            0x2000_0000..=0x2000_3FFF => {
+                let v = self.sram[(addr - SRAM_BASE) as usize];
+                self.check_watchpoint(addr, 1, v as u32, false);
+                v
+            }
             0x1FFF_0F04..=0x1FFF_0F05 => {
                 let v = 1489u16.to_le_bytes();
                 v[(addr & 1) as usize]
@@ -1014,7 +1205,9 @@ impl Py32Soc {
             }
             0x2000_0000..=0x2000_3FFE => {
                 let i = (addr - SRAM_BASE) as usize;
-                u16::from_le_bytes([self.sram[i], self.sram[i + 1]])
+                let v = u16::from_le_bytes([self.sram[i], self.sram[i + 1]]);
+                self.check_watchpoint(addr, 2, v as u32, false);
+                v
             }
             _ => {
                 let b0 = self.read_u8(addr);
@@ -1036,7 +1229,9 @@ impl Py32Soc {
             }
             0x2000_0000..=0x2000_3FFC => {
                 let i = (addr - SRAM_BASE) as usize;
-                u32::from_le_bytes(self.sram[i..i + 4].try_into().unwrap())
+                let v = u32::from_le_bytes(self.sram[i..i + 4].try_into().unwrap());
+                self.check_watchpoint(addr, 4, v, false);
+                v
             }
             0x1FFF_3000..=0x1FFF_33FC => {
                 let i = (addr - 0x1FFF_3000) as usize;
@@ -1047,6 +1242,15 @@ impl Py32Soc {
             0x4000_0024 => self.read_tim2_cnt(),
             0x4000_0028 => self.tim2_psc,
             0x4000_002C => self.tim2_arr,
+            // TIM3 (PWM backlight / RGB @ 0x4000_0400)
+            0x4000_042C => self.tim3_arr,
+            0x4000_0434 => self.tim3_ccr[0],
+            0x4000_0438 => self.tim3_ccr[1],
+            0x4000_043C => self.tim3_ccr[2],
+            0x4000_0440 => self.tim3_ccr[3],
+            // TIM14 (PWM @ 0x4000_2000)
+            0x4000_202C => self.tim14_arr,
+            0x4000_2034 => self.tim14_ccr1,
             // RTC / Backup domain (0x4000_2800..0x4000_287C)
             0x4000_2800..=0x4000_287C => {
                 let idx = ((addr - 0x4000_2800) >> 2) as usize;
@@ -1175,6 +1379,15 @@ impl Py32Soc {
                             idr &= !(1 << 9);
                         }
                     }
+                } else if port_idx == 5 {
+                    // GPIOF: overlay BK1080 FM I2C SDA (PF6) when input
+                    if ((p.moder >> 12) & 0b11) == 0b00 {
+                        if self.bk1080.sda_level() {
+                            idr |= 1 << 6;
+                        } else {
+                            idr &= !(1 << 6);
+                        }
+                    }
                 }
                 p.read(off, idr)
             }
@@ -1220,7 +1433,10 @@ impl Py32Soc {
     #[inline]
     pub fn write_u8(&mut self, addr: u32, val: u8) {
         match addr {
-            0x2000_0000..=0x2000_3FFF => self.sram[(addr - SRAM_BASE) as usize] = val,
+            0x2000_0000..=0x2000_3FFF => {
+                self.sram[(addr - SRAM_BASE) as usize] = val;
+                self.check_watchpoint(addr, 1, val as u32, true);
+            }
             0x4001_300C => {
                 // SPI1 8-bit TX -> ST7565 LCD when PB2 (LCD_CS) is LOW
                 if !self.gpio[1].pin_out_high(2) {
@@ -1254,6 +1470,7 @@ impl Py32Soc {
             let b = val.to_le_bytes();
             self.sram[i] = b[0];
             self.sram[i + 1] = b[1];
+            self.check_watchpoint(addr, 2, val as u32, true);
             return;
         }
         let b = val.to_le_bytes();
@@ -1292,6 +1509,7 @@ impl Py32Soc {
             0x2000_0000..=0x2000_3FFC => {
                 let i = (addr - SRAM_BASE) as usize;
                 self.sram[i..i + 4].copy_from_slice(&val.to_le_bytes());
+                self.check_watchpoint(addr, 4, val, true);
             }
             // TIM2
             0x4000_0000 => {
@@ -1374,6 +1592,22 @@ impl Py32Soc {
             0x4001_242C => self.adc_ltr = val & 0x0FFF,
             0x4001_2438 => self.adc_sqr3 = val & 0x1F,
             0x4001_243C => self.adc_jsqr = val & 0x003F_FFFF,
+            // TIM3 & TIM14 PWM ARR/CCR writes
+            0x4000_042C => self.tim3_arr = val.max(1),
+            0x4000_0434 => self.tim3_ccr[0] = val,
+            0x4000_0438 => self.tim3_ccr[1] = val,
+            0x4000_043C => self.tim3_ccr[2] = val,
+            0x4000_0440 => self.tim3_ccr[3] = val,
+            0x4000_202C => self.tim14_arr = val.max(1),
+            0x4000_2034 => self.tim14_ccr1 = val,
+            // IWDG (Independent Watchdog @ 0x4000_3000)
+            0x4000_3000 => {
+                match val & 0xFFFF {
+                    0xCCCC => self.iwdg_enabled = true,
+                    0xAAAA => self.iwdg_feeds = self.iwdg_feeds.wrapping_add(1),
+                    _ => {}
+                }
+            }
             // SPI1
             0x4001_3000 => self.spi1_cr1 = val,
             0x4001_3004 => {
@@ -1614,6 +1848,18 @@ const QS_BL_OBFUS: [u8; 16] = [
     0x16, 0x6c, 0x14, 0xe6, 0x2e, 0x91, 0x0d, 0x40,
     0x21, 0x35, 0xd5, 0x40, 0x13, 0x03, 0xe9, 0x80,
 ];
+
+fn is_valid_armv6m_vectors(img: &[u8]) -> bool {
+    if img.len() < 8 {
+        return false;
+    }
+    let sp = u32::from_le_bytes(img[0..4].try_into().unwrap());
+    let rst = u32::from_le_bytes(img[4..8].try_into().unwrap());
+    (SRAM_BASE..=SRAM_BASE + SRAM_LEN as u32).contains(&sp)
+        && (sp & 3) == 0
+        && (rst & 1) == 1
+        && (FLASH_BASE..FLASH_BASE + FLASH_LEN as u32).contains(&(rst & !1))
+}
 
 fn qs_bl_obfuscate(buf: &mut [u8]) {
     for (i, b) in buf.iter_mut().enumerate() {
@@ -1872,5 +2118,59 @@ mod tests {
         assert!(soc.set_power_knob(true, 62));
         assert!(soc.powered);
         assert_eq!(soc.volume_pct, 62);
+    }
+
+    #[test]
+    fn stock_bootloader_xor_packed_flash_and_no_boot_loop() {
+        let mut init_img = vec![0u8; 256];
+        init_img[0..4].copy_from_slice(&0x2000_4000u32.to_le_bytes());
+        init_img[4..8].copy_from_slice(&0x0800_2809u32.to_le_bytes());
+        let mut soc = Py32Soc::new(&init_img, None, true, FlashInitMode::BlankWithCalib).unwrap();
+
+        // One-shot RTC bootloader tag must enter DFU once and NOT loop on subsequent warm reset
+        soc.rtc_bkp[10] = 0x4B52_0001;
+        soc.evaluate_boot_mode();
+        assert!(soc.stock_dfu_active);
+        assert_eq!(soc.rtc_bkp[10], 0);
+        soc.warm_reset_peripherals();
+        assert!(!soc.stock_dfu_active, "must not stay stuck in bootloader after one-shot RTC tag");
+
+        // Force bootloader mode and flash an XOR-packed (`pack.py`) firmware page 0
+        soc.force_boot_mode("bootloader");
+        assert!(soc.stock_dfu_active);
+        let mut raw_page = vec![0xA5u8; 256];
+        raw_page[0..4].copy_from_slice(&0x2000_3F00u32.to_le_bytes());
+        raw_page[4..8].copy_from_slice(&0x0800_2901u32.to_le_bytes());
+        let mut packed_page = raw_page.clone();
+        qs_bl_obfuscate(&mut packed_page);
+
+        let mut pkt = vec![0xAB, 0xCD, 0x10, 0x01]; // plen = 272 (4 + 12 + 256)
+        pkt.extend_from_slice(&[0x19, 0x05, 0x0C, 0x01]);
+        pkt.extend_from_slice(&[0u8; 12]); // ts=0, page=0, total=0, pad=0
+        pkt.extend_from_slice(&packed_page);
+        pkt.extend_from_slice(&[0x00, 0x00, 0xDC, 0xBA]);
+        soc.uart_rx_fifo.extend(pkt);
+        assert!(!soc.step_stock_bootloader(1000));
+        assert!(soc.stock_dfu_packed_xor, "must auto-detect pack.py XOR-obfuscated image");
+        assert_eq!(
+            &soc.flash[APP_FLASH_OFFSET..APP_FLASH_OFFSET + 8],
+            &raw_page[0..8],
+            "unpacked ARMv6-M vectors must be written cleanly to app flash"
+        );
+
+        // Reboot command cleanly exits bootloader and wipes stale UART/SRAM
+        soc.sram[0] = 0xEE;
+        soc.uart_rx_fifo.extend([0xAB, 0xCD, 0x04, 0x00, 0xDD, 0x05, 0x00, 0x00, 0x00, 0x00, 0xDC, 0xBA]);
+        assert!(soc.step_stock_bootloader(1000));
+        assert!(!soc.stock_dfu_active);
+        assert_eq!(soc.sram[0], 0);
+        assert!(soc.uart_tx_fifo.is_empty());
+
+        // Hot-load helper + SRAM poke
+        assert!(soc.poke_sram_u8(0x2000_0010, 0x5A));
+        assert_eq!(soc.read_u8(0x2000_0010), 0x5A);
+        let vtor = soc.load_firmware_bytes(&packed_page).unwrap();
+        assert_eq!(vtor, FLASH_BASE + APP_FLASH_OFFSET as u32);
+        assert!(!soc.stock_dfu_active);
     }
 }
