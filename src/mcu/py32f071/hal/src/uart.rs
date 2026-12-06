@@ -284,6 +284,7 @@ pub fn resync_clock(pclk_hz: u32) {
     if unsafe { (pac::rcc::RCC_APB2ENR.read_volatile() & pac::rcc::APB2ENR_USART1) == 0 } {
         return;
     }
+    wait_tx_complete();
     UsartInstance::USART1.apply_baud(pclk_hz, CURRENT_BAUD.load(Ordering::Relaxed));
 }
 
