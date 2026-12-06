@@ -403,4 +403,31 @@ mod tests {
         assert_eq!(gov.sleep_residency_permille(), 900);
         assert_eq!(gov.estimated_mcu_ua(), 663); // (100*6500 + 900*15) / 1000
     }
+
+    #[test]
+    fn power_governor_protects_usb_and_rigwire_serial_from_clock_downshift() {
+        let mut gov = PowerGovernor::new();
+
+        // USB_CDC must hold ActiveHigh so 48 MHz PLL stays locked for enumeration & CDC.
+        let mut usb_locks = WakeLocks::NONE;
+        usb_locks.acquire(WakeLocks::USB_CDC);
+        assert_eq!(
+            gov.evaluate(10_000, usb_locks, 1_000),
+            PowerTarget::ActiveHigh
+        );
+
+        // SERIAL_WIRE must hold ActiveHigh so UART RigWire frames never suffer BRR glitches.
+        let mut wire_locks = WakeLocks::NONE;
+        wire_locks.acquire(WakeLocks::SERIAL_WIRE);
+        assert_eq!(
+            gov.evaluate(20_000, wire_locks, 1_000),
+            PowerTarget::ActiveHigh
+        );
+
+        // Once both locks are released and holdoff expires, low-power modes resume normally.
+        assert_eq!(
+            gov.evaluate(22_000, WakeLocks::NONE, 1_000),
+            PowerTarget::DeepStop { wake_ms: 1_000 }
+        );
+    }
 }
