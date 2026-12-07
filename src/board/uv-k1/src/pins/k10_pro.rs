@@ -11,6 +11,8 @@ pub const HAS_RGB_BACKLIGHT: bool = true;
 pub const HAS_COPROC: bool = true;
 pub const HAS_GNSS: bool = true;
 pub const HAS_EXTRA_KEY_ROW: bool = true;
+/// External `32.768 kHz` LSE crystal (`X400`) + VBAT backup domain retained across power-off.
+pub const HAS_VBAT_RTC: bool = true;
 
 // ── LCD (ST7565 via HW SPI1) ────────────────────────────────────────────────
 pub const LCD_A0: Pin = Pin::new(gpio::GPIOF_BASE, 2);

@@ -5,7 +5,9 @@
 //! applications, framework components, and loadable modules consume these contracts.
 
 pub mod radio;
+pub mod rtc;
 pub use radio::*;
+pub use rtc::*;
 
 // ── Audio & Tone Services ───────────────────────────────────────────────────
 

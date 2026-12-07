@@ -15,6 +15,16 @@ pub struct DateTime {
     pub sec: u8,   // 0..=59
 }
 
+/// Active oscillator driving the PY32F071 hardware RTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RtcClockSource {
+    /// Internal ~32.768 kHz RC oscillator (UV-K1 / UV-K5v3, or fallback).
+    Lsi = 0,
+    /// External 32.768 kHz crystal on `PC14/PC15` (UV-K10 Pro VBAT domain).
+    Lse = 1,
+}
+
 pub struct RealTimeClock;
 
 impl RealTimeClock {
@@ -38,7 +48,12 @@ impl RealTimeClock {
     }
 
     fn write_pair(reg_hi: *mut u32, reg_lo: *mut u32, val: u32) {
-        crate::rcc::enable_rtc_lsi();
+        if !crate::rcc::is_rtc_enabled() {
+            crate::rcc::enable_rtc_lsi();
+        } else {
+            crate::rcc::enable_pwr();
+            crate::pwr::set_backup_write_enabled(true);
+        }
         Self::wait_rtoff();
         unsafe {
             RTC_CRL.write_volatile(RTC_CRL.read_volatile() | CRL_CNF);
@@ -49,16 +64,34 @@ impl RealTimeClock {
         Self::wait_rtoff();
     }
 
+    /// Initializes the RTC preferring LSE (`32.768 kHz` crystal) when `prefer_lse` is true,
+    /// falling back to LSI cleanly on boards without an external crystal. Preserves an
+    /// already-running VBAT-backed `CNTH/CNTL` counter across warm/battery-backed resets.
+    pub fn init_with_source(prefer_lse: bool) -> RtcClockSource {
+        let already_running = crate::rcc::is_rtc_enabled();
+        let src = if prefer_lse && crate::rcc::enable_rtc_lse() {
+            RtcClockSource::Lse
+        } else {
+            crate::rcc::enable_rtc_lsi();
+            RtcClockSource::Lsi
+        };
+        Self::wait_rsf();
+        if !already_running {
+            Self::write_pair(RTC_PRLH, RTC_PRLL, 32_767);
+        }
+        src
+    }
+
     /// Initializes the RTC with LSI clock and `PRL = 32767` (~1 Hz tick).
     pub fn init() {
-        crate::rcc::enable_rtc_lsi();
-        Self::wait_rsf();
-        Self::write_pair(RTC_PRLH, RTC_PRLL, 32_767);
+        let _ = Self::init_with_source(false);
     }
 
     /// Reads the raw 32-bit seconds counter after `CRL.RSF` synchronization.
     pub fn get_seconds() -> u32 {
-        crate::rcc::enable_rtc_lsi();
+        if !crate::rcc::is_rtc_enabled() {
+            crate::rcc::enable_rtc_lsi();
+        }
         Self::wait_rsf();
         unsafe {
             let hi1 = RTC_CNTH.read_volatile() & 0xFFFF;

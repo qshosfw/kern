@@ -172,6 +172,45 @@ pub fn enable_lptim1_lsi() {
     }
 }
 
+/// Enable RTC APB clock, unlock backup domain, and attempt to select the external
+/// `32.768 kHz` LSE crystal (`X400` on UV-K10 Pro) without clobbering an already-running
+/// VBAT-backed RTC. Returns `true` if LSE locked and is driving RTC, or `false` if no
+/// LSE crystal is present (caller should fall back to `enable_rtc_lsi`).
+pub fn enable_rtc_lse() -> bool {
+    enable_pwr();
+    crate::pwr::set_backup_write_enabled(true);
+    unsafe {
+        let apb1 = rcc::RCC_APB1ENR.read_volatile();
+        rcc::RCC_APB1ENR.write_volatile(apb1 | rcc::APB1ENR_RTCAPB);
+        let bdcr = rcc::RCC_BDCR.read_volatile();
+        if (bdcr & rcc::BDCR_RTCEN) != 0 && (bdcr & rcc::BDCR_RTCSEL_MASK) == rcc::BDCR_RTCSEL_LSE {
+            return (bdcr & rcc::BDCR_LSERDY) != 0;
+        }
+        rcc::RCC_BDCR.write_volatile(bdcr | rcc::BDCR_LSEON);
+        let mut timeout = 200_000u32;
+        while (rcc::RCC_BDCR.read_volatile() & rcc::BDCR_LSERDY) == 0 {
+            timeout -= 1;
+            if timeout == 0 {
+                // No external 32.768 kHz crystal populated; disable LSE to save current.
+                let cur = rcc::RCC_BDCR.read_volatile();
+                rcc::RCC_BDCR.write_volatile(cur & !rcc::BDCR_LSEON);
+                return false;
+            }
+        }
+        let cur = rcc::RCC_BDCR.read_volatile();
+        rcc::RCC_BDCR.write_volatile(
+            (cur & !rcc::BDCR_RTCSEL_MASK) | rcc::BDCR_RTCSEL_LSE | rcc::BDCR_RTCEN,
+        );
+        true
+    }
+}
+
+/// Returns `true` if the backup-domain RTC is already enabled and clocked.
+#[inline]
+pub fn is_rtc_enabled() -> bool {
+    unsafe { (rcc::RCC_BDCR.read_volatile() & rcc::BDCR_RTCEN) != 0 }
+}
+
 /// Enable RTC APB clock, unlock backup domain, and select LSI as RTC clock source.
 pub fn enable_rtc_lsi() {
     enable_pwr();
