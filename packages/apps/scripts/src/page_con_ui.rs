@@ -6,16 +6,21 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    krx_entry, nth_packed_slice,
+    krx_entry, nth_packed_slice, util::draw_key_badge,
 };
 use shared::*;
 
 const VM_STATES: &[u8] = b"Ready\0Running\0Done\0Error\0";
 
 #[inline(never)]
-fn draw_footer(api: &KrxApiTable, left: &[u8], key: &[u8], right: &[u8]) {
+fn draw_footer_bar(api: &KrxApiTable) {
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     dither_rect(api, 0, 53, 128, 1, 8);
+}
+
+#[inline(never)]
+fn draw_footer(api: &KrxApiTable, left: &[u8], key: &[u8], right: &[u8]) {
+    draw_footer_bar(api);
     api.draw_text(3, 61, left, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
     draw_key_badge_right(api, 125, 55, key, right);
 }
@@ -113,7 +118,9 @@ fn render_editor(api: &KrxApiTable, st: &ScriptState) {
     if has_sb {
         api.draw_scrollbar(125, 9, 43, (top as u16) * 10, (st.edit_lines_total as u16) * 10, 40);
     }
-    draw_footer(api, b"*:New Line", b"M", b"Edit");
+    draw_footer_bar(api);
+    draw_key_badge(api, 2, 55, b"*", b"New Line");
+    draw_key_badge_right(api, 125, 55, b"M", b"Edit");
 }
 
 fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {

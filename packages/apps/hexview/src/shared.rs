@@ -39,7 +39,11 @@ pub struct State {
     pub cur_y: i16,
     pub target_y: i16,
     pub repeat_ms: u16,
-    pub _pad2: u16,
+    pub insp_y: i16,
+    pub insp_target_y: i16,
+    pub hex_cur_y: i16,
+    pub hex_target_y: i16,
+    pub slide_x: i16,
     pub mark_off: u32,
 }
 

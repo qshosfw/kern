@@ -2,8 +2,8 @@
 #![allow(dead_code, unused_imports)]
 
 pub use kern_sdk::util::{
-    byte_at, call_paged, copy_bytes, draw_key_badge_right, fill_bytes, push_u16_dec, set_byte,
-    set_status_title, subslice, subslice_mut,
+    byte_at, call_paged, copy_bytes, draw_key_badge, draw_key_badge_right, fill_bytes,
+    push_u16_dec, set_byte, set_status_title, subslice, subslice_mut,
 };
 
 pub const PIN_DATA: u8 = 5; // PA11 (USB_DM)

@@ -8,11 +8,11 @@
 
 use kern_sdk::types::KrxUsbExt;
 use kern_sdk::util::{
-    byte_at, copy_bytes, draw_key_badge_right, fill_bytes, push_u16_dec, set_byte,
+    byte_at, copy_bytes, draw_key_badge, draw_key_badge_right, fill_bytes, push_u16_dec, set_byte,
     set_status_title, subslice,
 };
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KRX_EV_KEY,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KRX_EV_KEY,
     KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT, KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent,
     KrxRadioState, Op, key, krx_entry, prop, sub,
 };
@@ -145,7 +145,7 @@ fn render(api: &KrxApiTable, st: &mut WebUsbState) {
     api.draw_text(64, 44, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    api.draw_text(4, 61, b"M:Pause/Resume", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    draw_key_badge(api, 2, 55, b"M", if st.streaming != 0 { b"Pause" } else { b"Resume" });
     draw_key_badge_right(api, 125, 55, b"EXIT", b"Back");
 }
 

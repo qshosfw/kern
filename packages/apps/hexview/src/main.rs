@@ -30,6 +30,29 @@ fn load_page(api: &KrxApiTable, st: &mut State, base: u32) {
     let _ = api.read_file_at(path, st.page_base, &mut st.page);
 }
 
+fn sync_hex_scroll(api: &KrxApiTable, st: &mut State, anim: bool) {
+    let col_shift: u32 = if st.mode == 1 { 3 } else if st.mode == 0 { 2 } else { 0 };
+    let cur_in_page = st.cursor.saturating_sub(st.page_base);
+    let cur_row = (cur_in_page >> col_shift) as i16;
+    let vis_rows: i16 = if st.inspector != 0 { 5 } else { 6 };
+    let start_row = (cur_row - (vis_rows >> 1)).max(0);
+    st.hex_target_y = start_row * 7;
+    if !anim || api.prop_get(prop::UI_ANIMATIONS) == 0 {
+        st.hex_cur_y = st.hex_target_y;
+    }
+}
+
+fn sync_inspector(api: &KrxApiTable, st: &mut State, anim: bool) {
+    st.insp_target_y = if st.inspector != 0 { 45 } else { 64 };
+    if !anim || api.prop_get(prop::UI_ANIMATIONS) == 0 {
+        st.insp_y = st.insp_target_y;
+    }
+}
+
+fn trigger_slide(api: &KrxApiTable, st: &mut State) {
+    st.slide_x = if api.prop_get(prop::UI_ANIMATIONS) != 0 { 14 } else { 0 };
+}
+
 fn move_cursor(api: &KrxApiTable, st: &mut State, delta: i32) {
     if st.file_size == 0 {
         return;
@@ -45,9 +68,11 @@ fn move_cursor(api: &KrxApiTable, st: &mut State, delta: i32) {
     } as u32;
     st.cursor = next;
     let want_base = next & !0xFFu32;
-    if want_base != st.page_base {
+    let page_changed = want_base != st.page_base;
+    if page_changed {
         load_page(api, st, want_base);
     }
+    sync_hex_scroll(api, st, !page_changed);
 }
 
 fn clamp_picker(api: &KrxApiTable, st: &mut State, anim: bool) {
@@ -110,16 +135,23 @@ fn step_key(api: &KrxApiTable, st: &mut State, k: u8) -> bool {
     }
 }
 
+fn ease(cur: &mut i16, target: i16) -> bool {
+    let d = target - *cur;
+    if d == 0 {
+        return false;
+    }
+    *cur += if d > 0 { (d + 3) >> 2 } else { (d - 3) >> 2 };
+    true
+}
+
 #[inline(never)]
 fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
     match ev.kind {
         KRX_EV_TICK => {
-            let mut redraw = false;
-            let diff = st.target_y - st.cur_y;
-            if diff != 0 {
-                st.cur_y += if diff > 0 { (diff + 3) >> 2 } else { (diff - 3) >> 2 };
-                redraw = true;
-            }
+            let mut redraw = ease(&mut st.cur_y, st.target_y);
+            redraw |= ease(&mut st.hex_cur_y, st.hex_target_y);
+            redraw |= ease(&mut st.insp_y, st.insp_target_y);
+            redraw |= ease(&mut st.slide_x, 0);
             if st.held_key != 0 {
                 let dt = (ev.payload as u16).max(16);
                 if st.repeat_ms > dt {
@@ -162,7 +194,16 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 st.held_key = 0;
                 if ev.key == key::EXIT {
                     if st.view == 1 {
+                        if st.inspector != 0 {
+                            st.inspector = 0;
+                            sync_inspector(api, st, true);
+                            sync_hex_scroll(api, st, true);
+                            return 1;
+                        }
                         st.view = 0;
+                        st.hex_cur_y = 0;
+                        st.hex_target_y = 0;
+                        trigger_slide(api, st);
                         set_title(api, nth_packed_slice(DIRS, st.dir_idx));
                         return 1;
                     }
@@ -192,11 +233,18 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 }
                 if k == key::MENU || k == key::KEY5 {
                     call_block(api, 0, CMD_OPEN_SEL, st as *const State);
+                    st.hex_cur_y = 0;
+                    st.hex_target_y = 0;
+                    st.inspector = 0;
+                    sync_inspector(api, st, false);
+                    trigger_slide(api, st);
                     return 1;
                 }
             } else {
                 if k == key::STAR {
                     st.mode = if st.mode >= 2 { 0 } else { st.mode + 1 };
+                    sync_hex_scroll(api, st, false);
+                    trigger_slide(api, st);
                     return 1;
                 }
                 if k == key::KEY0 {
@@ -206,6 +254,8 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 }
                 if k == key::MENU || k == key::KEY5 || k == key::F {
                     st.inspector ^= 1;
+                    sync_inspector(api, st, true);
+                    sync_hex_scroll(api, st, true);
                     return 1;
                 }
             }
@@ -228,6 +278,8 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 },
                 0,
             );
+            st.insp_y = 64;
+            st.insp_target_y = 64;
             // If Explorer or a Lua script handed off [sz_le4, path...] (kind=4), open it directly!
             let mut hbuf = [0u8; 40];
             let hn = api.ipc_handoff_take(4, &mut hbuf);
@@ -243,6 +295,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 st.page_base = 0;
                 st.view = 1;
                 load_page(api, st, 0);
+                trigger_slide(api, st);
                 let path = subslice(&st.cur_path, 0, plen);
                 let mut s = 0usize;
                 let mut i = 0usize;
@@ -266,7 +319,16 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             }
         }
         KRX_OP_RENDER => {
-            call_block(api, if st.view == 0 { 1 } else { 2 }, 0, st as *const State);
+            if st.view == 0 {
+                call_block(api, 1, 0, st as *const State);
+            } else if st.mode == 2 {
+                call_block(api, 3, 1, st as *const State);
+            } else {
+                call_block(api, 2, 0, st as *const State);
+                if st.insp_y < 64 {
+                    call_block(api, 3, 2, st as *const State);
+                }
+            }
             1
         }
         KRX_OP_EXIT => 1,

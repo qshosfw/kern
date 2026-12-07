@@ -3,8 +3,8 @@
 #![allow(dead_code, unused_imports)]
 
 pub use kern_sdk::util::{
-    byte_at, call_paged, copy_bytes, draw_key_badge_right, fill_bytes, push_u16_dec, set_byte,
-    set_status_title, subslice,
+    byte_at, call_paged, copy_bytes, draw_key_badge, draw_key_badge_right, fill_bytes, push_u16_dec,
+    set_byte, set_status_title, subslice,
 };
 use kern_sdk::types::KrxUsbExt;
 

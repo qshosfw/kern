@@ -41,14 +41,14 @@ int block_main(u32 op, const KrxApiTable* api, const void* param) {
         const char* dv_s = st->div_status == 1u ? "DIV:PASS" : (st->div_status == 2u ? "DIV:FAIL" : "DIV:IDLE");
         krx_ui_draw_tag_badge(api, 4, 34, (const u8*)fs_s, bench_slen(fs_s), st->fs_status == 1u ? 1u : 0u);
         krx_ui_draw_tag_badge(api, 52, 34, (const u8*)dv_s, bench_slen(dv_s), st->div_status == 1u ? 1u : 0u);
-        krx_draw_str_ex(api, 4, 50, (const u8*)"M:RUN FS+CRC+DIV TEST", 21u, KRX_FONT_TOMTHUMB, COLOR_FILL);
+        krx_ui_draw_key_badge(api, 4, 45, (const u8*)"M", 1u, (const u8*)"Run FS+CRC+DIV", 14u);
     } else {
         u32 mask = krx_key_matrix(api);
         krx_draw_str_ex(api, 4, 20, (const u8*)"KEY MATRIX", 10u, KRX_FONT_MUMATRIX, COLOR_FILL);
         draw_kv(api, 4, 31, "MASK:", mask);
         draw_kv(api, 4, 40, "LAST:", st->last_key);
         draw_kv(api, 64, 40, "CNT:", st->key_count);
-        krx_draw_str_ex(api, 4, 50, (const u8*)"PRESS KEYS  M:TORCH", 19u, KRX_FONT_TOMTHUMB, COLOR_FILL);
+        krx_ui_draw_key_badge(api, 4, 45, (const u8*)"M", 1u, (const u8*)"Toggle Torch", 12u);
     }
     return 0;
 }

@@ -19,6 +19,7 @@ blocks = [
     "page_scan.rs",
     "page_picker.rs",
     "page_hex.rs",
+    "page_insp.rs",
 ]
 
 icon_8 = """

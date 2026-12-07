@@ -38,11 +38,11 @@ fn draw_tabs(api: &KrxApiTable, active: u8) {
 }
 
 #[inline(never)]
-fn draw_footer(api: &KrxApiTable, left: &[u8]) {
+fn draw_footer(api: &KrxApiTable, lk: &[u8], ll: &[u8], rk: &[u8], rl: &[u8]) {
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    api.draw_text(4, 61, left, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
-    api.draw_text(124, 61, b"E:Back", FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT);
+    draw_key_badge(api, 2, 55, lk, ll);
+    draw_key_badge_right(api, 125, 55, rk, rl);
 }
 
 #[inline(never)]
@@ -72,7 +72,7 @@ fn render_info(api: &KrxApiTable, st: &mut LinkState) {
     let p = push_u16_dec(&mut st.fmt, p, st.rx_ok, 1);
     api.draw_text(64, 48, subslice(&st.fmt, 0, p), FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
 
-    draw_footer(api, b"*:Tab  M:Scan");
+    draw_footer(api, b"*", b"Tab", b"M", b"Scan");
 }
 
 #[inline(never)]
@@ -102,7 +102,7 @@ fn render_chat(api: &KrxApiTable, st: &mut LinkState) {
     );
     api.draw_text(122, 42, b"SEND", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT);
 
-    draw_footer(api, b"U/D:Msg  M:Send");
+    draw_footer(api, b"*", b"Tab", b"M", b"Send");
 }
 
 fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {

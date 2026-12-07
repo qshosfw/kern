@@ -59,7 +59,7 @@ fn render_remote(api: &KrxApiTable, st: &mut LinkState) {
     }
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    api.draw_text(4, 61, b"Keys:Remote *:Tab", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    draw_key_badge(api, 2, 55, b"*", b"Tab");
     draw_key_badge_right(api, 125, 55, b"EXIT", b"Back");
 }
 

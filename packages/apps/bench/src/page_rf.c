@@ -43,8 +43,8 @@ int block_main(u32 op, const KrxApiTable* api, const void* param) {
                 krx_fill_rect(api, (i16)(4 + i * 2), (i16)(50 - h), 2u, (u8)h, COLOR_FILL);
             }
         } else {
-            krx_draw_str_ex(api, 4, 34, (const u8*)"UP/DN:TUNE +/-12.5K", 19u, KRX_FONT_TOMTHUMB, COLOR_FILL);
-            krx_draw_str_ex(api, 4, 44, (const u8*)"M:RUN 64-BIN SWEEP", 18u, KRX_FONT_TOMTHUMB, COLOR_FILL);
+            krx_ui_draw_key_badge(api, 4, 28, (const u8*)"U/D", 3u, (const u8*)"Tune +/-12.5k", 13u);
+            krx_ui_draw_key_badge(api, 4, 39, (const u8*)"M", 1u, (const u8*)"64-Bin Sweep", 12u);
         }
     } else {
         static const char TONE_LBL[4][8] = { "440 HZ", "880 HZ", "1000 HZ", "1750 HZ" };
@@ -54,7 +54,8 @@ int block_main(u32 op, const KrxApiTable* api, const void* param) {
 
         krx_draw_str_ex(api, 4, 31, (const u8*)"VOL", 3u, KRX_FONT_TOMTHUMB, COLOR_FILL);
         krx_ui_draw_progress_bar(api, 22, 26, 98u, 6u, (u8)(st->aud_vol * 10u), 1u);
-        krx_draw_str_ex(api, 4, 44, (const u8*)"UP/DN:VOL  M:PLAY TONE", 22u, KRX_FONT_TOMTHUMB, COLOR_FILL);
+        krx_ui_draw_key_badge(api, 4, 39, (const u8*)"U/D", 3u, (const u8*)"Vol", 3u);
+        krx_ui_draw_key_badge(api, 48, 39, (const u8*)"M", 1u, (const u8*)"Play Tone", 9u);
     }
     return 0;
 }

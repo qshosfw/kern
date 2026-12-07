@@ -9,7 +9,7 @@
 
 use kern_sdk::types::KrxUsbExt;
 use kern_sdk::util::{
-    byte_at, copy_bytes, draw_key_badge_right, fill_bytes, push_u16_dec, set_byte,
+    byte_at, copy_bytes, draw_key_badge, draw_key_badge_right, fill_bytes, push_u16_dec, set_byte,
     set_status_title, subslice,
 };
 use kern_sdk::{
@@ -243,7 +243,7 @@ fn render(api: &KrxApiTable, st: &mut CatState) {
     );
     api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
     api.draw_line(0, 53, 128, 53, COLOR_FILL);
-    api.draw_text(4, 61, b"*:Switch Mode", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    draw_key_badge(api, 2, 55, b"*", b"Mode");
     draw_key_badge_right(api, 125, 55, b"EXIT", b"Back");
 }
 
