@@ -56,7 +56,7 @@ u32 leaf8_entry(u32 op, const KrxApiTable* api, void* param) {
             for (u32 b = 0u, n = job->stored_size >> 9; b < n; b++) {
                 u32 h[8];
                 if (st->ui.rd_at(api, path, plen, b << 9, (u8*)h, 32u) < 32u) break;
-                if (h[3] == REC_APP_FLASH_BASE) {
+                if (h[3] == rec_app_base()) {
                     ok = st->ui.rd_at(api, path, plen, (b << 9) + 32u, job->page0, 256u) == 256u;
                     break;
                 }
@@ -87,9 +87,11 @@ u32 leaf8_entry(u32 op, const KrxApiTable* api, void* param) {
         if (!ok) err = 3u;
         else {
             const u32* vec = (const u32*)job->page0;
+            u32 app_base = rec_app_base();
+            u32 vec_span = rec_app_max_bytes() - 0x40u;
             if ((vec[0] & 3u) || (vec[0] - 0x20000400u) > 0x3C00u) err = 4u;
             for (u32 i = 1u; i <= 3u && !err; i++) {
-                if (!(vec[i] & 1u) || (vec[i] - (REC_APP_FLASH_BASE + 0x40u)) >= 0x1D7C0u) err = 4u;
+                if (!(vec[i] & 1u) || (vec[i] - (app_base + 0x40u)) >= vec_span) err = 4u;
             }
         }
     }

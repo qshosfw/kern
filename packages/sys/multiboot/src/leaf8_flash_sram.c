@@ -57,8 +57,8 @@ static void pull(SpiStream* s, u8* dst, u32 n, u8 rle) {
 }
 
 __attribute__((noinline))
-static void flash_page(u32 addr, const u32* src) {
-    if (addr < MB_APP_FLASH_BASE || addr >= MB_FLASH_END || (addr & 0xFFu)) return;
+static void flash_page(u32 app_base, u32 addr, const u32* src) {
+    if (addr < app_base || addr >= MB_FLASH_END || (addr & 0xFFu)) return;
     volatile u32* dst = (volatile u32*)addr;
     volatile u32* fl = (volatile u32*)FLASH_A;
 
@@ -111,6 +111,9 @@ u32 leaf8_entry(u32 op, const KrxApiTable* api, void* param) {
     s.pos = job->data_off; s.end = job->data_off + job->stored_size;
     s.rle_rem = 0u; s.rle_rep = 0u; s.rle_val = 0u;
 
+    u32 app_base  = mb_app_base();
+    u32 max_pages = (MB_FLASH_END - app_base) >> 8;
+
     u32 pg[64];
     if (job->fmt == FLASH_FMT_UF2) {
         u32 nblk = job->stored_size >> 9;
@@ -119,24 +122,29 @@ u32 leaf8_entry(u32 op, const KrxApiTable* api, void* param) {
             pull(&s, (u8*)hdr, 32u, 0u);
             pull(&s, (u8*)pg, 256u, 0u);
             pull(&s, 0, 224u, 0u);
-            if (hdr[0] == 0x0A324655u && hdr[3] != MB_APP_FLASH_BASE) flash_page(hdr[3], pg);
+            if (hdr[0] == 0x0A324655u && hdr[3] != app_base) flash_page(app_base, hdr[3], pg);
             st->ui.lcd_bar(b + 1u, nblk + 1u);
         }
     } else {
         u32 pages = (job->raw_size + 255u) >> 8;
-        if (pages > MB_APP_MAX_PAGES) pages = MB_APP_MAX_PAGES;
+        if (pages > max_pages) pages = max_pages;
         u8 is_rle = (job->fmt == FLASH_FMT_KFW_RLE);
         for (u32 p = 0u; p < pages; p++) {
             pull(&s, (u8*)pg, 256u, is_rle);
-            if (p) flash_page(MB_APP_FLASH_BASE + (p << 8), pg);
+            if (p) flash_page(app_base, app_base + (p << 8), pg);
             st->ui.lcd_bar(p, pages);
         }
     }
 
-    flash_page(MB_APP_FLASH_BASE, (const u32*)job->page0);
+    flash_page(app_base, app_base, (const u32*)job->page0);
     st->ui.lcd_bar(100u, 100u);
 
-    *(volatile u32*)0x50001428u = 1u << 8; /* PF8 backlight OFF */
+    if (app_base == 0x08002000u) {
+        *(volatile u32*)0x50000428u = (1u << 5) | (1u << 6); /* K10Pro PB5/PB6 BL OFF */
+        *(volatile u32*)0x50000028u = (1u << 15);            /* K10Pro PA15 BL OFF */
+    } else {
+        *(volatile u32*)0x50001428u = 1u << 8; /* UV-K1 PF8 backlight OFF */
+    }
     __asm__ volatile("dsb" ::: "memory");
     *(volatile u32*)0xE000ED0Cu = 0x05FA0004u;
     for (;;) { __asm__ volatile("nop"); }

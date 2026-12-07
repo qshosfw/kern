@@ -33,6 +33,7 @@ pub mod lang {
 pub mod melody;
 pub mod power;
 pub mod radio;
+pub mod rtc;
 pub mod telemetry;
 #[cfg(feature = "wire")]
 pub mod wire;

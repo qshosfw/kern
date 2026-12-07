@@ -40,10 +40,11 @@ u32 leaf3_entry(u32 op, const KrxApiTable* api, void* param) {
 
         krx_fs_mkdir(api, (const u8*)BDIR, sizeof(BDIR) - 1u);
 
+        u32 app_base = mb_app_base();
         u32 pages = st->app_bytes >> 8;
         u8 ok = 1u;
         for (u32 p = 0u; p < pages; p++) {
-            const u8* src = (const u8*)(MB_APP_FLASH_BASE + (p << 8));
+            const u8* src = (const u8*)(app_base + (p << 8));
             KrxFsReq req;
             req.path     = (const u8*)GPATH;
             req.path_len = (u8)(sizeof(GPATH) - 1u);

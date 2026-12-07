@@ -10,12 +10,23 @@
 #define KRX_ALIGN_CENTER  1u
 #define KRX_ALIGN_RIGHT   2u
 
-#define MB_APP_FLASH_BASE 0x08002800u
-#define MB_APP_MAX_PAGES  472u
-#define MB_APP_MAX_BYTES  120832u
 #define MB_FLASH_END      0x08020000u
 #define MB_MAX_SLOTS      12u
 #define MB_SCRATCH_OFFSET 3584u /* TRANSIENT_ARENA[3584..5120) = 1,536 B scratch */
+
+static inline u32 mb_app_base(void) {
+    u32 vtor = *(const volatile u32*)0xE000ED08u;
+    return (vtor == 0x08002000u) ? 0x08002000u : 0x08002800u;
+}
+static inline u8 mb_is_k10pro(void) {
+    return (mb_app_base() == 0x08002000u) ? 1u : 0u;
+}
+static inline u32 mb_app_max_bytes(void) {
+    return MB_FLASH_END - mb_app_base();
+}
+static inline u32 mb_app_max_pages(void) {
+    return mb_app_max_bytes() >> 8;
+}
 
 /* P0 Overlay Leaf IDs */
 #define MB_LEAF_MENU      1u

@@ -135,14 +135,16 @@ static void op_py25_read(u32 addr, u8* dst, u32 len) {
 static void op_lcd_bar(u32 done, u32 total) {
     u32 fill = 0u, rem = done * 100u;
     if (total) while (rem >= total && fill < 100u) { rem -= total; fill++; }
-    volatile u32* ga = (volatile u32*)0x50000000u;
+    u8 k10 = rec_is_k10pro();
+    volatile u32* a0_port = (volatile u32*)(k10 ? 0x50001400u : 0x50000000u);
+    u32 a0_mask = k10 ? (1u << 2) : (1u << 6); /* K10Pro: PF2, UV-K1: PA6 */
     volatile u32* gb = (volatile u32*)0x50000400u;
-    gb[10] = 4u; ga[10] = 64u;
+    gb[10] = 4u; a0_port[10] = a0_mask;
     op_spi_xfer(0x40013000u, 0xB4u);
     op_spi_xfer(0x40013000u, 0x10u);
     op_spi_xfer(0x40013000u, 0x0Cu);
     while (*(volatile u32*)0x40013008u & 0x80u) {}
-    ga[6] = 64u;
+    a0_port[6] = a0_mask;
     for (u32 i = 0u; i < 104u; i++) {
         op_spi_xfer(0x40013000u, (!i || i == 103u) ? 0x78u : ((i > 1u && i <= fill + 1u) ? 0xB4u : 0x84u));
     }
@@ -151,9 +153,12 @@ static void op_lcd_bar(u32 done, u32 total) {
 }
 
 static u32 op_probe_bl(char* out, u32* app_kb_out, u8* vec_ok_out) {
+    u32 app_base = rec_app_base();
+    u32 app_max  = REC_FLASH_END - app_base;
+    u32 bl_limit = app_base - 0x08000000u - 0x100u;
     const u8* rom = (const u8*)0x08000000u;
     u32 vp = 0u;
-    for (u32 i = 0x1800u; i + 18u <= 0x26FFu; i++) {
+    for (u32 i = 0x1000u; i + 18u <= bl_limit; i++) {
         if (rom[i] == 0x12u && rom[i + 1] == 0x01u && rom[i + 2] == 0x00u &&
             rom[i + 3] == 0x02u && rom[i + 7] == 0x40u) {
             u16 vid = (u16)rom[i + 8] | ((u16)rom[i + 9] << 8);
@@ -162,12 +167,21 @@ static u32 op_probe_bl(char* out, u32* app_kb_out, u8* vec_ok_out) {
             break;
         }
     }
+    /* Scan version string X.YY.ZZ in the final 2 KiB of BL ROM */
+    u32 ver_off = 0u;
+    for (u32 i = bl_limit - 0x0800u; i + 8u <= bl_limit; i++) {
+        if (rom[i + 1] == '.' && rom[i + 4] == '.' && rom[i + 7] == 0u &&
+            (u8)(rom[i] - '0') <= 9u && (u8)(rom[i + 2] - '0') <= 9u) {
+            ver_off = i;
+            break;
+        }
+    }
     u32 n = 0u;
-    if (vp == 0x36B70001u && rom[0x209Au] == '7' && rom[0x209Bu] == '.') {
+    if (ver_off && (rom[ver_off] == '7' || rom[ver_off] == '8')) {
         const char* p = "Stock ";
         while (*p) out[n++] = *p++;
-        for (u32 i = 0u; i < 8u && rom[0x209Au + i] >= 0x20u && rom[0x209Au + i] <= 0x7Eu; i++) {
-            out[n++] = (char)rom[0x209Au + i];
+        for (u32 i = 0u; i < 8u && rom[ver_off + i] >= 0x20u && rom[ver_off + i] <= 0x7Eu; i++) {
+            out[n++] = (char)rom[ver_off + i];
         }
     } else {
         const char* p = (vp == 0x36B7FFFFu) ? "Moto UF2" : "Custom BL";
@@ -176,15 +190,15 @@ static u32 op_probe_bl(char* out, u32* app_kb_out, u8* vec_ok_out) {
     out[n] = 0;
 
     u32 app_kb = 0u;
-    for (u32 kb = 118u; kb && !app_kb; kb--) {
-        const volatile u32* p = (const volatile u32*)(REC_APP_FLASH_BASE + ((kb - 1u) << 10));
+    for (u32 kb = (app_max >> 10); kb && !app_kb; kb--) {
+        const volatile u32* p = (const volatile u32*)(app_base + ((kb - 1u) << 10));
         for (u32 w = 0u; w < 256u; w++) if (~p[w]) { app_kb = kb; break; }
     }
     *app_kb_out = app_kb;
 
-    const volatile u32* v0 = (const volatile u32*)REC_APP_FLASH_BASE;
+    const volatile u32* v0 = (const volatile u32*)app_base;
     *vec_ok_out = (!(v0[0] & 3u) && (v0[0] - 0x20000400u) <= 0x3C00u &&
-                   (v0[1] & 1u) && (v0[1] - REC_APP_FLASH_BASE) < 0x1D800u) ? 1u : 0u;
+                   (v0[1] & 1u) && (v0[1] - app_base) < app_max) ? 1u : 0u;
     return vp;
 }
 

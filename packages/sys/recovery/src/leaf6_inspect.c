@@ -27,6 +27,10 @@ u32 leaf6_entry(u32 op, const KrxApiTable* api, void* param) {
     u8 ki = 0u, fi = 0u;
     u32 show_sz = sc->sel_size;
 
+    u32 app_base  = rec_app_base();
+    u32 app_max   = rec_app_max_bytes();
+    u32 app_pages = rec_app_max_pages();
+
     if (rd >= 64u && hdr[0] == 0x57464B89u && hdr[1] == 0x0A1A0A0Du && (((u8*)hdr)[8] >> 4) == 1u) {
         ki = 1u;
         u32 pcnt = (hdr[2] >> 16) & 0xFFFFu;
@@ -38,7 +42,7 @@ u32 leaf6_entry(u32 op, const KrxApiTable* api, void* param) {
                 u8 pf = (u8)(part[0] >> 8), comp = pf & 7u;
                 show_sz = part[3];
                 if ((pf & 0x18u) || comp > 1u) fi = 2u;
-                else if (!part[3] || part[3] > 120832u || part[1] + part[2] > sc->sel_size) fi = 3u;
+                else if (!part[3] || part[3] > app_max || part[1] + part[2] > sc->sel_size) fi = 3u;
                 else {
                     ki = comp ? 3u : 2u; fi = 1u;
                     job->fmt = comp ? FLASH_FMT_KFW_RLE : FLASH_FMT_KFW_RAW;
@@ -52,16 +56,16 @@ u32 leaf6_entry(u32 op, const KrxApiTable* api, void* param) {
         u32 nblk = hdr[6];
         show_sz = nblk << 8;
         if ((hdr[2] & 0x2000u) && hdr[7] != 0x7D7A66EFu) fi = 4u;
-        else if (hdr[4] != 256u || hdr[3] < REC_APP_FLASH_BASE || !nblk || nblk > 472u) fi = 5u;
+        else if (hdr[4] != 256u || hdr[3] < app_base || !nblk || nblk > app_pages) fi = 5u;
         else {
             fi = 1u;
             job->fmt = FLASH_FMT_UF2;
             job->stored_size = nblk << 9; job->raw_size = show_sz;
         }
     } else if (rd >= 16u && !(hdr[0] & 3u) && (hdr[0] - 0x20000400u) <= 0x3C00u &&
-               (hdr[1] & 1u) && (hdr[1] - REC_APP_FLASH_BASE) < 0x1D800u) {
+               (hdr[1] & 1u) && (hdr[1] - app_base) < app_max) {
         ki = 5u;
-        if (sc->sel_size && sc->sel_size <= 120832u) {
+        if (sc->sel_size && sc->sel_size <= app_max) {
             fi = 1u;
             job->fmt = FLASH_FMT_RAW;
             job->stored_size = sc->sel_size; job->raw_size = sc->sel_size;

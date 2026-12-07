@@ -33,6 +33,17 @@
 #define DFU_STOCK_VID_PID    0x36B70001u /* Quansheng factory K1/K5v3 bootloader */
 #define DFU_MOTO_VID_PID     0x36B7FFFFu /* muzkr/moto UF2 MSC bootloader */
 #define DFU_TARGET_UV_K1     0x51530101u /* Canonical KfwTargetDesc UV-K1/K5v3 ID */
+#define DFU_TARGET_UV_K10PRO 0x51530102u /* Canonical KfwTargetDesc UV-K10 Pro ID */
+
+/* Runtime target flash base from Cortex-M0+ SCB->VTOR (0x08002000 K10Pro vs 0x08002800 K1). */
+static inline u32 dfu_app_flash_base(void) {
+    u32 vtor = *(const volatile u32*)0xE000ED08u;
+    return (vtor == 0x08002000u) ? 0x08002000u : DFU_APP_FLASH_BASE;
+}
+
+static inline u8 dfu_is_k10pro(void) {
+    return (dfu_app_flash_base() == 0x08002000u) ? 1u : 0u;
+}
 
 /* ── Upper-SRAM Runtime Arena (invisible to stock BL & Moto) ────────────────── */
 #define DFU_SRAM_BANNERS     0x20003000u /* 8 x 80 B = 640 B (Page 5) */
@@ -78,6 +89,7 @@
 #define KBHP_BL_STOCK_SAFE      2u /* Stock RVCT BL, unknown rev: safe guard-only hook */
 #define KBHP_BL_MOTO            3u /* muzkr/moto UF2 MSC BL: raw handoff (PB10=0, PB14/15=1) */
 #define KBHP_BL_KERN_STAGE2     4u /* KBHP-aware Stage-2 / custom bootloader */
+#define KBHP_BL_STOCK_K10PRO    5u /* Verified Quansheng UV-K10 Pro 8.0x 8 KiB BL: raw handoff */
 
 /* Immutable policy & pre-flight flags */
 #define KBHP_FLAG_HOOK_ACTIVE       (1u << 0)

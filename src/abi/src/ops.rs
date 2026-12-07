@@ -347,6 +347,7 @@ abi_sub! {
         FLUSH      = 5,
         RELOAD     = 6,
         RESET      = 7,
+        RTC_SET    = 8,
     }
     sys_ctl {
         DELAY_MS   = 0,

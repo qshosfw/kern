@@ -42,8 +42,21 @@ __attribute__((visibility("hidden"))) extern const u8 dfu_hook_end[];
 
 static DfuSharedState g_state;
 
+__attribute__((noinline))
+static u32 dfu_strlen(const char* s) {
+    u32 n = 0u;
+    while (s[n]) n++;
+    return n;
+}
+
 static void root_emit_badge(const KrxApiTable* api, i16 x, const char* key, const char* lbl) {
-    krx_ui_draw_key_badge(api, x, 54, (const u8*)key, (u8)krx_strlen(key), (const u8*)lbl, (u8)krx_strlen(lbl));
+    krx_ui_draw_key_badge(api, x, 54, (const u8*)key, (u8)dfu_strlen(key), (const u8*)lbl, (u8)dfu_strlen(lbl));
+}
+
+__attribute__((noinline))
+static i16 root_measure(const KrxApiTable* api, const char* s) {
+    KrxTextReq tr = { (const u8*)s, 0, 0, (u16)dfu_strlen(s), 0u, KRX_FONT_TOMTHUMB, 1u, 1u, 0u };
+    return (i16)krx_call(api, OP_GFX_TEXT, (u32)&tr, 0u, 0u);
 }
 
 static void root_draw_softbar(
@@ -51,14 +64,8 @@ static void root_draw_softbar(
 ) {
     if (lk && lk[0]) root_emit_badge(api, 2, lk, ll);
     if (rk && rk[0]) {
-        KrxTextReq tr;
-        tr.text = (const u8*)rk; tr.x = 0; tr.y = 0; tr.len = krx_strlen(rk);
-        tr.arg = 0u; tr.font = KRX_FONT_TOMTHUMB; tr.color = 1u; tr.flags = 1u; tr._pad = 0u;
-        i16 tw = (i16)krx_call(api, OP_GFX_TEXT, (u32)&tr, 0u, 0u) + 4;
-        if (rl && rl[0]) {
-            tr.text = (const u8*)rl; tr.len = krx_strlen(rl);
-            tw += 3 + (i16)krx_call(api, OP_GFX_TEXT, (u32)&tr, 0u, 0u);
-        }
+        i16 tw = root_measure(api, rk) + 4;
+        if (rl && rl[0]) tw += 3 + root_measure(api, rl);
         root_emit_badge(api, 126 - tw, rk, rl);
     }
 }
@@ -74,10 +81,12 @@ static void dfu_move_bytes(u8* dst, const u8* src, u32 len) {
 
 __attribute__((noreturn, noinline))
 static void handoff_to_bootloader(void) {
+    u32 bl_limit = g_state.kbhp.app_flash_base - 0x100u;
+    u8 k10pro = (u8)((g_state.kbhp.target_id >> 1) & 1u);
     u32 hook_len = (u32)(dfu_hook_end - dfu_hook_start);
     u8 use_hook = g_state.use_hook && (hook_len <= DFU_SRAM_CODE_MAX) &&
-                  dfu_vectors_sane(g_state.tramp[0], g_state.tramp[1]) &&
-                  dfu_vectors_sane(g_state.tramp[0], g_state.tramp[2]);
+                  dfu_vectors_sane(g_state.tramp[0], g_state.tramp[1], bl_limit) &&
+                  dfu_vectors_sane(g_state.tramp[0], g_state.tramp[2], bl_limit);
     u8 is_stock_k1 = (g_state.kbhp.bl_kind == KBHP_BL_STOCK_K1) ? 1u : 0u;
 
     dfu_move_bytes((u8*)KBHP_SRAM_ADDR, (const u8*)&g_state.kbhp, sizeof(KbhpEnvelope));
@@ -88,7 +97,7 @@ static void handoff_to_bootloader(void) {
         dfu_move_bytes((u8*)DFU_SRAM_BANNERS, g_state.stage_buf, DFU_BANNERS_BYTES + DFU_TITLES_BYTES);
     }
 
-    dfu_quiesce_hw(use_hook ? (1u << 12) : 0u);
+    dfu_quiesce_hw(use_hook ? (1u << 12) : 0u, k10pro);
 
     volatile u32* scs = (volatile u32*)0xE000E000u;
     u32 final_msp, final_entry;
@@ -125,7 +134,7 @@ static void handoff_to_bootloader(void) {
         scs[0xD08 / 4] = DFU_BL_FLASH_BASE;
         final_msp   = *(const volatile u32*)(DFU_BL_FLASH_BASE + 0u);
         final_entry = *(const volatile u32*)(DFU_BL_FLASH_BASE + 4u);
-        if (!dfu_vectors_sane(final_msp, final_entry)) {
+        if (!dfu_vectors_sane(final_msp, final_entry, bl_limit)) {
             scs[0xD0C / 4] = 0x05FA0004u;
             for (;;) { __asm__ volatile("nop"); }
         }
@@ -140,17 +149,12 @@ static void handoff_to_bootloader(void) {
 
 __attribute__((noreturn))
 static void enter_dfu_session(const KrxApiTable* api) {
-    static const char REC_PATH[] = "/apps/recovery.mod";
-    static const char MB_PATH[]  = "/apps/multiboot.mod";
     u32 base_addr = (u32)dfu_root_base;
-    g_state.ui.softbar   = root_draw_softbar;
-    g_state.stage_buf    = (u8*)(base_addr + DFU_STAGE_OFFSET);
-    g_state.has_recovery = (krx_fs_exists(api, (const u8*)REC_PATH, sizeof(REC_PATH) - 1u) ||
-                            krx_fs_exists(api, (const u8*)MB_PATH,  sizeof(MB_PATH)  - 1u)) ? 1u : 0u;
+    g_state.ui.softbar = root_draw_softbar;
+    g_state.stage_buf  = (u8*)(base_addr + DFU_STAGE_OFFSET);
 
-    krx_leaf_call(api, DFU_LEAF_PROBE,  (u32)&g_state);
-    krx_leaf_call(api, DFU_LEAF_SPLASH, (u32)&g_state);
-    krx_leaf_call(api, DFU_LEAF_STAGE,  (u32)&g_state);
+    static const u8 LEAVES[3] = { DFU_LEAF_PROBE, DFU_LEAF_SPLASH, DFU_LEAF_STAGE };
+    for (u32 i = 0u; i < 3u; i++) krx_leaf_call(api, LEAVES[i], (u32)&g_state);
 
     u32 evac_sp = ((base_addr & ~7u) >= 0x20000400u) ? (base_addr & ~7u) : 0x20002FC0u;
     register u32 r1_sp __asm__("r1") = evac_sp;

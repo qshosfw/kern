@@ -30,9 +30,9 @@ static void decode_rle_1024(u8* fb, const u8* rle, u32 rle_len) {
     }
 }
 
-static void read_bl_build_date(u8 date_out[8]) {
+static void read_bl_build_date(u8 date_out[8], u32 app_base) {
     dfu_zero_bytes(date_out, 8u);
-    const u8* rom = (const u8*)0x08001F00u;
+    const u8* rom = (const u8*)(app_base - 0x0900u);
     const u32 rom_len = 0x0800u;
     u8 i_serial = 0u;
     u32 i = 0u;
@@ -80,8 +80,15 @@ u32 leaf1_entry(u32 op, const KrxApiTable* api, void* param) {
     if (!ctx || !api || !ctx->arg) return 1u;
     DfuSharedState* st = (DfuSharedState*)ctx->arg;
 
+    static const char REC_PATH[] = "/apps/recovery.mod";
+    static const char MB_PATH[]  = "/apps/multiboot.mod";
+    st->has_recovery = (krx_fs_exists(api, (const u8*)REC_PATH, sizeof(REC_PATH) - 1u) ||
+                        krx_fs_exists(api, (const u8*)MB_PATH,  sizeof(MB_PATH)  - 1u)) ? 1u : 0u;
+
     krx_wake_backlight(api);
-    *(volatile u32*)0x50001418u = 1u << 8; /* PF8 backlight ON */
+    if (!dfu_is_k10pro()) {
+        *(volatile u32*)0x50001418u = 1u << 8; /* UV-K1 PF8 backlight ON */
+    }
 
     st->keys_held = ((*(const volatile u32*)0x50000410u) & 0xC000u) != 0xC000u;
 
@@ -89,7 +96,7 @@ u32 leaf1_entry(u32 op, const KrxApiTable* api, void* param) {
     decode_rle_1024(fb, DFU_SPLASH_RLE, sizeof(DFU_SPLASH_RLE));
 
     u8 bl_date[8];
-    read_bl_build_date(bl_date);
+    read_bl_build_date(bl_date, st->kbhp.app_flash_base);
 
     char line[32];
     u32 hdr_len = 0u;

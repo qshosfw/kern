@@ -66,20 +66,34 @@ pub const fn is_leap_year(year: u16) -> bool {
     (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0))
 }
 
+static MONTH_DAYS: [u8; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 /// Number of calendar days in `month` (`1..=12`) of `year`.
 #[inline]
 pub const fn days_in_month(year: u16, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 30,
+    if month < 1 || month > 12 {
+        return 30;
+    }
+    let base = MONTH_DAYS[(month - 1) as usize];
+    if month == 2 && is_leap_year(year) {
+        base + 1
+    } else {
+        base
+    }
+}
+
+#[inline(always)]
+const fn is_unix_leap(year: u16) -> bool {
+    (year & 3) == 0 && year != 2100
+}
+
+#[inline(always)]
+const fn unix_dim(year: u16, month: u8) -> u8 {
+    let base = MONTH_DAYS[(month - 1) as usize];
+    if month == 2 && is_unix_leap(year) {
+        29
+    } else {
+        base
     }
 }
 
@@ -122,19 +136,43 @@ pub const fn weekday_of(year: u16, month: u8, day: u8) -> u8 {
 /// Converts a 32-bit Unix UTC timestamp (`1970..2106`) plus timezone offset in minutes
 /// (`-720..=840`) into a [`CivilDateTime`].
 pub const fn unix_to_civil(unix_secs: u32, tz_offset_min: i16) -> CivilDateTime {
-    let adj = (unix_secs as i64) + (tz_offset_min as i64) * 60;
-    let local = if adj < 0 { 0 } else { adj } as u64;
-    let days = (local / 86_400) as i32;
-    let rem = (local % 86_400) as u32;
+    let tz_secs = (tz_offset_min as i32) * 60;
+    let local = if tz_secs >= 0 {
+        unix_secs.saturating_add(tz_secs as u32)
+    } else {
+        unix_secs.saturating_sub((-tz_secs) as u32)
+    };
+    let days = local / 86_400;
+    let rem = local % 86_400;
     let hour = (rem / 3600) as u8;
-    let min = ((rem % 3600) / 60) as u8;
-    let sec = (rem % 60) as u8;
-    let (year, month, day) = civil_from_days(days);
-    let weekday = ((days + 4).rem_euclid(7)) as u8;
+    let rem_m = rem % 3600;
+    let min = (rem_m / 60) as u8;
+    let sec = (rem_m % 60) as u8;
+    let weekday = ((days + 4) % 7) as u8;
+
+    let mut year = 1970u16;
+    let mut d = days;
+    loop {
+        let diy = 365 + is_unix_leap(year) as u32;
+        if d < diy {
+            break;
+        }
+        d -= diy;
+        year += 1;
+    }
+    let mut month = 1u8;
+    loop {
+        let dim = unix_dim(year, month) as u32;
+        if d < dim {
+            break;
+        }
+        d -= dim;
+        month += 1;
+    }
     CivilDateTime {
         year,
         month,
-        day,
+        day: (d as u8) + 1,
         hour,
         min,
         sec,
@@ -145,24 +183,36 @@ pub const fn unix_to_civil(unix_secs: u32, tz_offset_min: i16) -> CivilDateTime 
 /// Converts a local [`CivilDateTime`] and timezone offset in minutes into a Unix UTC timestamp.
 pub const fn civil_to_unix(dt: &CivilDateTime, tz_offset_min: i16) -> Option<u32> {
     if dt.year < 1970
+        || dt.year > 2105
         || dt.month < 1
         || dt.month > 12
         || dt.day < 1
-        || dt.day > days_in_month(dt.year, dt.month)
+        || dt.day > unix_dim(dt.year, dt.month)
         || dt.hour > 23
         || dt.min > 59
         || dt.sec > 59
     {
         return None;
     }
-    let days = days_from_civil(dt.year as i32, dt.month, dt.day) as i64;
+    let mut days = 0u32;
+    let mut y = 1970u16;
+    while y < dt.year {
+        days += 365 + is_unix_leap(y) as u32;
+        y += 1;
+    }
+    let mut m = 1u8;
+    while m < dt.month {
+        days += unix_dim(dt.year, m) as u32;
+        m += 1;
+    }
+    days += (dt.day - 1) as u32;
     let local_secs =
-        days * 86_400 + (dt.hour as i64) * 3600 + (dt.min as i64) * 60 + (dt.sec as i64);
-    let utc = local_secs - (tz_offset_min as i64) * 60;
-    if utc < 0 || utc > u32::MAX as i64 {
-        None
+        days * 86_400 + (dt.hour as u32) * 3600 + (dt.min as u32) * 60 + (dt.sec as u32);
+    let tz_secs = (tz_offset_min as i32) * 60;
+    if tz_secs >= 0 {
+        local_secs.checked_sub(tz_secs as u32)
     } else {
-        Some(utc as u32)
+        local_secs.checked_add((-tz_secs) as u32)
     }
 }
 

@@ -63,8 +63,9 @@ pub fn run(hw: &mut crate::hardware::SystemHardware) -> py32_hal::adc::Adc {
         hw.lcd.init();
     }
 
-    // ── Stage 4: watchdog ───────────────────────────────────────────────────────────────
+    // ── Stage 4: watchdog & RTC ─────────────────────────────────────────────────────────
     py32_hal::wdt::Watchdog::start(WATCHDOG_TIMEOUT_MS);
+    crate::services::rtc::init_clock(py32_hal::delay::millis());
 
     // ── Stage 5: storage ────────────────────────────────────────────────────────────────
     #[cfg(feature = "filesystem")]

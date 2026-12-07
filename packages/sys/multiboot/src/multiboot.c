@@ -115,23 +115,28 @@ static u32 op_crc32_step(u32 crc, const u8* data, u32 len) {
 }
 
 static u8 vecs_valid(const u32* v) {
+    u32 app_base = mb_app_base();
+    u32 vec_span = mb_app_max_bytes() - 0x40u;
     if ((v[0] & 3u) || (v[0] - 0x20000400u) > 0x3C00u) return 0u;
     for (u32 i = 1u; i <= 3u; i++) {
-        if (!(v[i] & 1u) || (v[i] - (MB_APP_FLASH_BASE + 0x40u)) >= 0x1D7C0u) return 0u;
+        if (!(v[i] & 1u) || (v[i] - (app_base + 0x40u)) >= vec_span) return 0u;
     }
     return 1u;
 }
 
 static void op_probe(const KrxApiTable* api, MbState* st) {
+    u32 app_base  = mb_app_base();
+    u32 max_pages = mb_app_max_pages();
+    u32 max_bytes = mb_app_max_bytes();
     /* Measure active internal App Flash to last non-0xFF 256-byte page */
     u32 pages = 0u;
-    for (u32 p = MB_APP_MAX_PAGES; p && !pages; p--) {
-        const volatile u32* ptr = (const volatile u32*)(MB_APP_FLASH_BASE + ((p - 1u) << 8));
+    for (u32 p = max_pages; p && !pages; p--) {
+        const volatile u32* ptr = (const volatile u32*)(app_base + ((p - 1u) << 8));
         for (u32 w = 0u; w < 64u; w++) if (~ptr[w]) { pages = p; break; }
     }
     st->app_bytes = pages << 8;
-    st->vec_ok = vecs_valid((const u32*)MB_APP_FLASH_BASE);
-    st->app_crc = ~op_crc32_step(0xFFFFFFFFu, (const u8*)MB_APP_FLASH_BASE, st->app_bytes);
+    st->vec_ok = vecs_valid((const u32*)app_base);
+    st->app_crc = ~op_crc32_step(0xFFFFFFFFu, (const u8*)app_base, st->app_bytes);
 
     /* Probe Golden OS backup (/boot/kern_golden.bin) */
     static const char GPATH[] = "/boot/kern_golden.bin";
@@ -142,7 +147,7 @@ static void op_probe(const KrxApiTable* api, MbState* st) {
     st->golden_crc = 0u;
 
     u32 gsz = krx_fs_size(api, (const u8*)GPATH, gplen);
-    if (gsz >= 256u && gsz <= MB_APP_MAX_BYTES) {
+    if (gsz >= 256u && gsz <= max_bytes) {
         u8 buf[64];
         if (op_rd_at(api, GPATH, gplen, 0u, buf, 16u) == 16u && vecs_valid((const u32*)buf)) {
             u32 crc = 0xFFFFFFFFu;
@@ -187,14 +192,16 @@ static void op_py25_read(u32 addr, u8* dst, u32 len) {
 static void op_lcd_bar(u32 done, u32 total) {
     u32 fill = 0u, rem = done * 100u;
     if (total) while (rem >= total && fill < 100u) { rem -= total; fill++; }
-    volatile u32* ga = (volatile u32*)0x50000000u;
+    u8 k10 = mb_is_k10pro();
+    volatile u32* a0_port = (volatile u32*)(k10 ? 0x50001400u : 0x50000000u);
+    u32 a0_mask = k10 ? (1u << 2) : (1u << 6); /* K10Pro: PF2, UV-K1: PA6 */
     volatile u32* gb = (volatile u32*)0x50000400u;
-    gb[10] = 4u; ga[10] = 64u;
+    gb[10] = 4u; a0_port[10] = a0_mask;
     op_spi_xfer(0x40013000u, 0xB4u);
     op_spi_xfer(0x40013000u, 0x10u);
     op_spi_xfer(0x40013000u, 0x0Cu);
     while (*(volatile u32*)0x40013008u & 0x80u) {}
-    ga[6] = 64u;
+    a0_port[6] = a0_mask;
     for (u32 i = 0u; i < 104u; i++) {
         op_spi_xfer(0x40013000u, (!i || i == 103u) ? 0x78u : ((i > 1u && i <= fill + 1u) ? 0xB4u : 0x84u));
     }

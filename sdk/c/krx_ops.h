@@ -61,6 +61,7 @@
 #define SUB_SYS_QUERY_FLUSH        5u
 #define SUB_SYS_QUERY_RELOAD       6u
 #define SUB_SYS_QUERY_RESET        7u
+#define SUB_SYS_QUERY_RTC_SET      8u
 
 /* sys_ctl */
 #define SUB_SYS_CTL_DELAY_MS       0u

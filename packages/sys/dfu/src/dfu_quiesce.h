@@ -35,21 +35,23 @@ static void dfu_gpio_apply_and_lock(
     (void)*lckr;
 }
 
-static void dfu_quiesce_hw(u32 apb2_keep) {
-    /* 1. GPIOB: PB10 (PTT) LOW open-drain; PB4..6, PB14..15 pull-up inputs; lock via LCKR
-     *    PB6 (MENU Col 1) is intentionally left unlocked (0xC430) so hook_main.S can scan MENU. */
-    volatile u32* gpiob = (volatile u32*)0x50000400u;
-    u32 ptt_pin = 1u << 10;
-    gpiob[0x28 / 4] = ptt_pin;
-    gpiob[0x04 / 4] |= ptt_pin;
-    dfu_gpio_apply_and_lock(0x50000400u, 0xF0303FC0u, 0x50001540u, 0b01u << 20, 0xC430u);
-
-    /* 2. GPIOC: PC13 (Flashlight) LOW pull-down input; lock via LCKR */
+static void dfu_quiesce_hw(u32 apb2_keep, u8 k10pro) {
     volatile u32* rcc = (volatile u32*)0x40021000u;
-    rcc[0x34 / 4] |= (1u << 2) | 0x1u;
+    rcc[0x34 / 4] |= 0x7u;
+
     volatile u32* gpioc = (volatile u32*)0x50000800u;
-    gpioc[0x28 / 4] = 1u << 13;
-    dfu_gpio_apply_and_lock(0x50000800u, 0b11u << 26, 0b10u << 26, 0u, 1u << 13);
+    u32 pc13 = 1u << 13;
+    gpioc[0x28 / 4] = pc13;
+    if (k10pro) {
+        gpioc[0x04 / 4] |= pc13; /* UV-K10 Pro: PC13 PTT open-drain LOW */
+    } else {
+        volatile u32* gpiob = (volatile u32*)0x50000400u;
+        u32 ptt = 1u << 10;
+        gpiob[0x28 / 4] = ptt;
+        gpiob[0x04 / 4] |= ptt;
+        dfu_gpio_apply_and_lock(0x50000400u, 0xF0303FC0u, 0x50001540u, 0b01u << 20, 0xC430u);
+    }
+    dfu_gpio_apply_and_lock(0x50000800u, 0b11u << 26, k10pro ? 0u : (0b10u << 26), k10pro ? (0b01u << 26) : 0u, pc13);
 
     /* 3. Switch SYSCLK back to HSI and stop PLL before resetting peripherals */
     rcc[0x08 / 4] = 0u;
@@ -87,16 +89,14 @@ static void dfu_quiesce_hw(u32 apb2_keep) {
     scs[0x180 / 4] = 0xFFFFFFFFu;
     scs[0x280 / 4] = 0xFFFFFFFFu;
 
-    /* 8. Latch PF8 LCD backlight solidly HIGH after SysTick PWM is stopped so
+    /* 8. Latch LCD backlight solidly HIGH after SysTick PWM is stopped so
      *    sub-100% brightness settings can never freeze the DFU screen dark. */
-    *(volatile u32*)0x50001418u = 1u << 8;
+    *(volatile u32*)(k10pro ? 0x50000418u : 0x50001418u) = k10pro ? (1u << 5) : (1u << 8);
 }
 
-static inline u8 dfu_vectors_sane(u32 msp, u32 entry) {
-    if ((msp & 3u) != 0u) return 0u;
-    if ((msp - 0x20000400u) > 0x3C00u) return 0u;
-    if ((entry & 1u) == 0u) return 0u;
+__attribute__((noinline))
+static u8 dfu_vectors_sane(u32 msp, u32 entry, u32 bl_limit) {
+    if ((msp & 3u) != 0u || (msp - 0x20000400u) > 0x3C00u || (entry & 1u) == 0u) return 0u;
     u32 addr = entry & ~1u;
-    if (addr < (DFU_BL_FLASH_BASE + 8u) || addr >= DFU_BL_CODE_LIMIT) return 0u;
-    return 1u;
+    return (addr >= (DFU_BL_FLASH_BASE + 8u) && addr < bl_limit) ? 1u : 0u;
 }

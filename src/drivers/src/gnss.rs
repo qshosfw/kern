@@ -29,6 +29,55 @@ pub struct GnssFix {
     pub valid: bool,
 }
 
+impl GnssFix {
+    /// Converts a valid GNSS UTC fix (`date_ddmmyy` + `utc_hhmmss`) to Unix UTC seconds.
+    ///
+    /// Maps two-digit NMEA years `00..=99` to `2000..=2099` using Howard Hinnant's O(1)
+    /// zero-float Gregorian civil-to-days algorithm. Returns `None` if `!self.valid` or
+    /// any calendar/time field is missing or out of range.
+    pub const fn to_unix_epoch(&self) -> Option<u32> {
+        if !self.valid || self.date_ddmmyy == 0 {
+            return None;
+        }
+        let day = (self.date_ddmmyy / 10_000) as u8;
+        let month = ((self.date_ddmmyy / 100) % 100) as u8;
+        let year = 2000 + (self.date_ddmmyy % 100) as u16;
+
+        let hour = (self.utc_hhmmss / 10_000) as u8;
+        let min = ((self.utc_hhmmss / 100) % 100) as u8;
+        let sec = (self.utc_hhmmss % 100) as u8;
+
+        if month < 1 || month > 12 || hour > 23 || min > 59 || sec > 59 {
+            return None;
+        }
+        let is_leap = (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0));
+        let dim = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => if is_leap { 29 } else { 28 },
+            _ => return None,
+        };
+        if day < 1 || day > dim {
+            return None;
+        }
+
+        let y = (year as i32) - if month <= 2 { 1 } else { 0 };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = (y - era * 400) as u32;
+        let m = month as u32;
+        let d = day as u32;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = (era * 146_097 + (doe as i32) - 719_468) as i64;
+        let secs = days * 86_400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64);
+        if secs < 0 || secs > u32::MAX as i64 {
+            None
+        } else {
+            Some(secs as u32)
+        }
+    }
+}
+
 /// Verified CASIC `$PCAS` commands for the `ATGM336H-5N31` GNSS module (`9600` default baud).
 pub mod casic {
     /// Switch baud rate to 115200 bps (`$PCAS01,5*19\r\n`).
@@ -377,5 +426,31 @@ mod tests {
         }
         assert!(!updated);
         assert!(!parser.fix.valid);
+        assert!(parser.fix.to_unix_epoch().is_none());
+    }
+
+    #[test]
+    fn gnss_fix_to_unix_epoch_valid_and_leap_day() {
+        let mut fix = GnssFix {
+            valid: true,
+            date_ddmmyy: 71226,  // 07-12-2026
+            utc_hhmmss: 123519,  // 12:35:19 UTC
+            ..GnssFix::default()
+        };
+        assert_eq!(fix.to_unix_epoch(), Some(1_796_646_919));
+
+        // Leap day 2024-02-29 23:59:59 UTC
+        fix.date_ddmmyy = 290224;
+        fix.utc_hhmmss = 235959;
+        assert_eq!(fix.to_unix_epoch(), Some(1_709_251_199));
+
+        // Non-leap year Feb 29 rejected
+        fix.date_ddmmyy = 290226;
+        assert!(fix.to_unix_epoch().is_none());
+
+        // Invalid fix rejected
+        fix.date_ddmmyy = 71226;
+        fix.valid = false;
+        assert!(fix.to_unix_epoch().is_none());
     }
 }
