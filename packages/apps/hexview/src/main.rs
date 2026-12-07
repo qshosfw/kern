@@ -37,9 +37,33 @@ fn sync_hex_scroll(api: &KrxApiTable, st: &mut State, anim: bool) {
     let vis_rows: i16 = if st.inspector != 0 { 5 } else { 6 };
     let start_row = (cur_row - (vis_rows >> 1)).max(0);
     st.hex_target_y = start_row * 7;
+
+    let col = (cur_in_page & ((1u32 << col_shift) - 1)) as i16;
+    let gap = if st.mode == 1 && col >= 4 { 2 } else { 0 };
+    st.cur_tx = 21 + col * (if st.mode == 1 { 12 } else { 15 }) + gap;
+    st.cur_ty = 9 + cur_row * 7;
+    st.asc_tx = 88 + col * 8;
+
     if !anim || api.prop_get(prop::UI_ANIMATIONS) == 0 {
         st.hex_cur_y = st.hex_target_y;
+        st.cur_px = st.cur_tx;
+        st.cur_py = st.cur_ty;
+        st.asc_px = st.asc_tx;
+        let b = byte_at(&st.page, (cur_in_page as usize).min(255));
+        let mut bit = 0usize;
+        while bit < 8 {
+            unsafe {
+                *st.bit_h.get_unchecked_mut(bit) = if (b & (1u8 << (7 - bit))) != 0 { 14 } else { 0 };
+            }
+            bit += 1;
+        }
     }
+}
+
+#[inline(never)]
+fn launch_explorer_picker(api: &KrxApiTable) -> bool {
+    let _ = api.ipc_handoff_put(5, b"/apps/hexview.krx");
+    api.launch_pkg(b"/apps/explorer.krx")
 }
 
 fn sync_inspector(api: &KrxApiTable, st: &mut State, anim: bool) {
@@ -150,8 +174,26 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
         KRX_EV_TICK => {
             let mut redraw = ease(&mut st.cur_y, st.target_y);
             redraw |= ease(&mut st.hex_cur_y, st.hex_target_y);
+            redraw |= ease(&mut st.cur_px, st.cur_tx);
+            redraw |= ease(&mut st.cur_py, st.cur_ty);
+            redraw |= ease(&mut st.asc_px, st.asc_tx);
             redraw |= ease(&mut st.insp_y, st.insp_target_y);
             redraw |= ease(&mut st.slide_x, 0);
+            if st.view == 1 && st.mode == 2 {
+                let ci = (st.cursor.saturating_sub(st.page_base) as usize).min(255);
+                let b = byte_at(&st.page, ci);
+                let mut bit = 0usize;
+                while bit < 8 {
+                    let tgt: i8 = if (b & (1u8 << (7 - bit))) != 0 { 14 } else { 0 };
+                    let bh = unsafe { st.bit_h.get_unchecked_mut(bit) };
+                    let d = tgt - *bh;
+                    if d != 0 {
+                        *bh += if d > 0 { (d + 2) >> 1 } else { (d - 2) >> 1 };
+                        redraw = true;
+                    }
+                    bit += 1;
+                }
+            }
             if st.held_key != 0 {
                 let dt = (ev.payload as u16).max(16);
                 if st.repeat_ms > dt {
@@ -200,6 +242,9 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                             sync_hex_scroll(api, st, true);
                             return 1;
                         }
+                        if launch_explorer_picker(api) {
+                            return 1;
+                        }
                         st.view = 0;
                         st.hex_cur_y = 0;
                         st.hex_target_y = 0;
@@ -233,10 +278,9 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 }
                 if k == key::MENU || k == key::KEY5 {
                     call_block(api, 0, CMD_OPEN_SEL, st as *const State);
-                    st.hex_cur_y = 0;
-                    st.hex_target_y = 0;
                     st.inspector = 0;
                     sync_inspector(api, st, false);
+                    sync_hex_scroll(api, st, false);
                     trigger_slide(api, st);
                     return 1;
                 }
@@ -295,6 +339,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 st.page_base = 0;
                 st.view = 1;
                 load_page(api, st, 0);
+                sync_hex_scroll(api, st, false);
                 trigger_slide(api, st);
                 let path = subslice(&st.cur_path, 0, plen);
                 let mut s = 0usize;
@@ -306,6 +351,9 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     i += 1;
                 }
                 set_title(api, subslice(path, s, path.len()));
+                return 1;
+            }
+            if launch_explorer_picker(api) {
                 return 1;
             }
             call_block(api, 0, CMD_SCAN_DIR, st as *const State);

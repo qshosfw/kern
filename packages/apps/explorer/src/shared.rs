@@ -24,6 +24,7 @@ pub const CMD_OPEN_SHEET: u32 = 2;
 pub const CMD_COPY_USER: u32 = 3;
 pub const CMD_PROMPT_DEL: u32 = 4;
 pub const CMD_OPEN_HEX: u32 = 5;
+pub const CMD_INIT_PICKER: u32 = 6;
 
 pub const ROOT_DIRS: &[u8] = b"apps\0user\0pref\0sys\0log\0ext\0";
 pub const ROOT_DIR_COUNT: u8 = 6;
@@ -64,6 +65,9 @@ pub struct State {
     pub detail_size: u32,
     pub preview_off: u32,
     pub sheet_buf: [u8; 128],
+    pub pick_caller: [u8; 32],
+    pub pick_caller_len: u8,
+    pub _pad3: [u8; 3],
 }
 
 pub fn cstr(buf: &[u8]) -> &[u8] {

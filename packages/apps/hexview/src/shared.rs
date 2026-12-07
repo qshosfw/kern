@@ -44,6 +44,13 @@ pub struct State {
     pub hex_cur_y: i16,
     pub hex_target_y: i16,
     pub slide_x: i16,
+    pub cur_px: i16,
+    pub cur_py: i16,
+    pub cur_tx: i16,
+    pub cur_ty: i16,
+    pub asc_px: i16,
+    pub asc_tx: i16,
+    pub bit_h: [i8; 8],
     pub mark_off: u32,
 }
 

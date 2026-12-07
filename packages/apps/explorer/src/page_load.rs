@@ -12,6 +12,10 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         return 0;
     }
     let st = unsafe { &mut *(param as *mut State) };
+    if _cmd == CMD_INIT_PICKER {
+        st.pick_caller_len = api.ipc_handoff_take(5, &mut st.pick_caller) as u8;
+        return 1;
+    }
     let idx = (st.sel as usize).min(MAX_ITEMS - 1);
     let ent = unsafe { *st.items.get_unchecked(idx) };
     fill_bytes(&mut st.cur_path, 0);
@@ -29,7 +33,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     st.preview_len = 0;
     if st.is_dir_sel == 0 {
         let path = subslice(&st.cur_path, 0, end);
-        if _cmd == CMD_OPEN_HEX {
+        if _cmd == CMD_OPEN_HEX || (_cmd == CMD_LOAD_DETAIL && st.pick_caller_len > 0) {
             let sz = st.detail_size;
             set_byte(&mut st.sheet_buf, 0, (sz & 0xFF) as u8);
             set_byte(&mut st.sheet_buf, 1, ((sz >> 8) & 0xFF) as u8);
@@ -37,8 +41,15 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             set_byte(&mut st.sheet_buf, 3, ((sz >> 24) & 0xFF) as u8);
             let hend = copy_bytes(&mut st.sheet_buf, 4, path);
             let _ = api.ipc_handoff_put(4, subslice(&st.sheet_buf, 0, hend));
-            if !api.launch_pkg(b"/apps/hexview.krx") {
-                api.show_toast(b"HexView not installed", 1100);
+            let target = if _cmd == CMD_OPEN_HEX {
+                b"/apps/hexview.krx" as &[u8]
+            } else {
+                subslice(&st.pick_caller, 0, st.pick_caller_len as usize)
+            };
+            if api.launch_pkg(target) {
+                st.preview_mode = 255;
+            } else {
+                api.show_toast(b"App not installed", 1100);
             }
             return 1;
         }

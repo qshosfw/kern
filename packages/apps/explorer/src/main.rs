@@ -323,6 +323,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             },
             0,
         );
+        call_block(api, 3, CMD_INIT_PICKER, st as *const State);
         scan_current_dir(api, st);
         return 1;
     }

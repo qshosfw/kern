@@ -84,10 +84,10 @@ fn page_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         while bit < 8 {
             let bx = 4 + sx + (bit as i16) * 15;
             let on = (b & (1u8 << (7 - bit))) != 0;
-            if on {
-                api.fill_rect(bx, 22, 13, 14, COLOR_FILL);
-            } else {
-                api.draw_rect(bx, 22, 13, 14, COLOR_FILL);
+            let fh = unsafe { *st.bit_h.get_unchecked(bit as usize) }.clamp(0, 14) as u8;
+            api.draw_rect(bx, 22, 13, 14, COLOR_FILL);
+            if fh > 0 {
+                api.fill_rect(bx, 36 - fh as i16, 13, fh, COLOR_FILL);
             }
             api.clear_corners(bx, 22, 13, 14);
             txt(
@@ -95,7 +95,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 bx + 5,
                 31,
                 if on { b"1" } else { b"0" },
-                if on { COLOR_CLEAR } else { COLOR_FILL },
+                if fh >= 7 { COLOR_CLEAR } else { COLOR_FILL },
                 ALIGN_LEFT,
             );
             bit += 1;

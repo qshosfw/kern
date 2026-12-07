@@ -81,6 +81,8 @@ fn render_list(api: &KrxApiTable, st: &State) {
             && unsafe { st.items.get_unchecked((st.sel as usize).min(MAX_ITEMS - 1)).is_dir } != 0
         {
             b"Open" as &[u8]
+        } else if st.pick_caller_len > 0 {
+            b"Pick" as &[u8]
         } else {
             b"Inspect" as &[u8]
         };

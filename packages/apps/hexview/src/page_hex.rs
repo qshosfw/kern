@@ -40,6 +40,15 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         api.draw_line(85 + sx, 9, 85 + sx, 53, COLOR_FILL);
     }
 
+    // Gliding rounded cursor pills (drawn before glyphs so motion is silky-smooth)
+    let pill_y = st.cur_py - scroll_y;
+    if pill_y >= 4 && pill_y <= 54 {
+        draw_sel_pill(api, st.cur_px + sx, pill_y, 10);
+        if cols == 4 {
+            draw_sel_pill(api, st.asc_px + sx, pill_y, 6);
+        }
+    }
+
     let mut row = 0usize;
     while row < max_rows {
         let y = 14 + (row as i16) * 7 - scroll_y;
@@ -59,13 +68,14 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             while c < cols && (abs_off + c as u32) < st.file_size && off_in_page + c < 256 {
                 let b = byte_at(&st.page, off_in_page + c);
                 let byte_off = abs_off + c as u32;
-                let is_sel = byte_off == st.cursor
-                    || (st.mark_active != 0
-                        && byte_off >= st.mark_off.min(st.cursor)
-                        && byte_off <= st.mark_off.max(st.cursor));
+                let is_cur = byte_off == st.cursor;
+                let is_mark = st.mark_active != 0
+                    && byte_off >= st.mark_off.min(st.cursor)
+                    && byte_off <= st.mark_off.max(st.cursor);
+                let is_sel = is_cur || is_mark;
                 let gap = if cols == 8 && c >= 4 { 2 } else { 0 };
                 let hx = 22 + sx + (c as i16) * (if cols == 8 { 12 } else { 15 }) + gap;
-                if is_sel {
+                if is_mark && !is_cur {
                     draw_sel_pill(api, hx - 1, y - 5, 10);
                 }
                 let _ = push_hex8(&mut line, 0, b);
@@ -80,7 +90,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     let ch = if (0x20..=0x7E).contains(&b) { b } else { b'.' };
                     set_byte(&mut line, 0, ch);
                     let ax = 89 + sx + (c as i16) * 8;
-                    if is_sel {
+                    if is_mark && !is_cur {
                         draw_sel_pill(api, ax - 1, y - 5, 6);
                     }
                     txt(
