@@ -21,7 +21,7 @@ pub struct LauncherEntry {
 }
 
 pub const MAX_LAUNCHER_ENTRIES: usize = 9;
-const MAX_CUSTOM_ICONS_16: usize = 6;
+const MAX_CUSTOM_ICONS_16: usize = 8;
 
 #[unsafe(link_section = ".uninit")]
 static mut LAUNCHER_ENTRIES: core::mem::MaybeUninit<[LauncherEntry; MAX_LAUNCHER_ENTRIES]> =

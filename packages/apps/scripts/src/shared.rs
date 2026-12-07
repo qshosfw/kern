@@ -13,6 +13,7 @@ pub const PAGE_VM: u8 = 2;
 pub const PAGE_UI: u8 = 3;
 pub const PAGE_EDIT: u8 = 4;
 pub const PAGE_EXPR: u8 = 5;
+pub const PAGE_CON_UI: u8 = 6;
 
 pub const VIEW_LIST: u8 = 0;
 pub const VIEW_RUN: u8 = 1;

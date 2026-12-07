@@ -24,6 +24,7 @@ blocks = [
     "page_ui.rs",
     "page_edit.rs",
     "page_expr.rs",
+    "page_con_ui.rs",
 ]
 
 [[action]]

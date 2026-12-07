@@ -287,7 +287,12 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         KRX_OP_RENDER => {
             if st.view != VIEW_RUN || st.gfx_mode == 0 {
                 api.clear();
-                let _ = run_pg(api, st, PAGE_UI, 0);
+                let pg = if st.view == VIEW_RUN || st.view == VIEW_EDIT {
+                    PAGE_CON_UI
+                } else {
+                    PAGE_UI
+                };
+                let _ = run_pg(api, st, pg, 0);
             }
             1
         }
