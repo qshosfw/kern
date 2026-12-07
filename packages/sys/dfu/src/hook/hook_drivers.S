@@ -131,8 +131,9 @@ dfu_reboot_common:
     lsls r2, r1, #8
     orrs r1, r1, r2             // 0xAAAA feed
     str r1, [r0]
-    ldr r0, =APP_FLASH_BASE
-    str r0, [r3, #0]            // SCB->VTOR = 0x0800_2800
+    ldr r0, =KBHP_SRAM_ADDR
+    ldr r0, [r0, #0x28]         // app_flash_base (0x0800_2800 K1 / 0x0800_2000 K10Pro)
+    str r0, [r3, #0]            // SCB->VTOR = app_flash_base
     ldr r1, [r0, #0]            // app MSP
     ldr r2, [r0, #4]            // app Reset handler (Thumb, bit 0 set)
     subs r2, r2, #1             // ARMv6-M: stacked return PC must have bit 0 clear
@@ -151,6 +152,12 @@ dfu_reboot_common:
 
 // Bitbang BK4829 REG_33 status LED: r0 = led (0=Off, 1=Red, 2=Green, 3=Orange); clobbers r0..r3
 bk4829_set_led:
+    ldr r2, =DFU_SRAM_STATE
+    ldr r2, [r2, #ST_FLAGS]
+    lsrs r2, r2, #10            // bit 9 = FLAG_K10PRO: skip PB8/PB9 bitbang (I2C1 on K10Pro)
+    bcc 200f
+    bx lr
+200:
     push {r4, r5, r6, lr}
     ldr r2, =GPIOB_BASE
     movs r1, #16
@@ -309,23 +316,90 @@ st7565_begin_page:
     ldr r3, =SPI1_BASE
     ldr r1, =GPIOB_BASE
     movs r0, #4
-    lsls r2, r0, #8             // 0x400
-    subs r2, r1, r2             // GPIOA_BASE = 0x5000_0000
     str r0, [r1, #0x28]         // CS = 0 (PB2)
+    ldr r2, =DFU_SRAM_STATE
+    ldr r2, [r2, #ST_FLAGS]
+    lsrs r2, r2, #10            // bit 9 = FLAG_K10PRO
+    bcc 801f
+    ldr r2, =GPIOF_BASE         // K10Pro: A0 = PF2 (mask 4)
+    movs r1, #4
+    b 802f
+801:
+    lsls r2, r0, #8             // 0x400
+    subs r2, r1, r2             // UV-K1: A0 = GPIOA PA6 (mask 64)
     movs r1, #64
-    str r1, [r2, #0x28]         // A0 = 0 (PA6)
+802:
+    str r1, [r2, #0x28]         // A0 = 0
     movs r0, r4
     bl spi_tx
     movs r0, r5
     bl spi_tx
     movs r0, r6
     bl spi_tx
-80: ldr r1, [r3, #0x08]
-    lsls r1, r1, #24
+80: ldr r0, [r3, #0x08]
+    lsls r0, r0, #24
     bmi 80b
-    movs r1, #64
     str r1, [r2, #0x18]         // A0 = 1
     pop {r4, r5, r6, pc}
+
+// PackBits-RLE full-screen restorer for UV-K10 Pro (streams 1,024 B = 8 x 128 B to ST7565)
+k10_restore_screen:
+    push {r4, r5, r6, r7, lr}
+    ldr r4, =DFU_SRAM_SPLASH
+    movs r6, #0                 // byte index 0..1023
+    movs r7, #0                 // rem=0
+300:
+    lsls r0, r6, #25
+    bne 302f
+    lsrs r0, r6, #7             // page = idx >> 7
+    cmp r0, #0
+    beq 301f
+    bl st7565_end
+301:
+    lsrs r0, r6, #7
+    cmp r0, #8
+    bhs 309f
+    adds r0, #0xB0
+    movs r1, #4
+    bl st7565_begin_page
+302:
+    uxtb r0, r7
+    cmp r0, #0
+    bne 304f
+    ldrb r0, [r4]
+    adds r4, #1
+    cmp r0, #128
+    bhs 303f
+    adds r7, r0, #1
+    b 304f
+303:
+    movs r7, #0
+    subs r7, r7, r0
+    uxtb r7, r7
+    adds r7, #1
+    ldrb r0, [r4]
+    adds r4, #1
+    lsls r0, r0, #8
+    orrs r7, r7, r0
+    movs r0, #1
+    lsls r0, r0, #16
+    orrs r7, r7, r0
+304:
+    subs r7, r7, #1
+    lsrs r0, r7, #16
+    bne 305f
+    ldrb r0, [r4]
+    adds r4, #1
+    b 306f
+305:
+    lsrs r0, r7, #8
+    uxtb r0, r0
+306:
+    bl spi_tx
+    adds r6, #1
+    b 300b
+309:
+    pop {r4, r5, r6, r7, pc}
 
 st7565_end:
     ldr r0, [r3, #0x08]

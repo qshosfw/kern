@@ -6,12 +6,13 @@
  */
 
 /* ── Upper-SRAM Arena ───────────────────────────────────────────────────────── */
+.equ DFU_SRAM_SPLASH,   0x20002E00  /* 512 B PackBits RLE of rendered Kern DFU screen (K10Pro) */
 .equ DFU_SRAM_BANNERS,  0x20003000  /* 8 x 80 B = 640 B (Page 5 subtitles) */
 .equ DFU_SRAM_TITLES,   0x20003280  /* 5 x 64 B = 320 B (Page 4 idle titles) */
-.equ DFU_SRAM_ARROW,    0x20003540  /* 2 x 19 B = 38 B (Pages 2-3) */
-.equ DFU_SRAM_VIDPID,   0x20003580  /* 40 B (Page 1) */
-.equ KBHP_SRAM_ADDR,    0x200035C0  /* 64 B (KBHP v1.0 Handoff Envelope) */
-.equ DFU_SRAM_STATE,    0x200036C0  /* 64 B (DfuHookState) */
+.equ DFU_SRAM_ARROW,    0x200033C0  /* 2 x 19 B = 38 B (Pages 2-3) */
+.equ DFU_SRAM_STATE,    0x200034C0  /* 64 B (DfuHookState) */
+.equ DFU_SRAM_VIDPID,   0x20003500  /* 40 B (Page 1) */
+.equ KBHP_SRAM_ADDR,    0x200035C0  /* 64 B (KBHP v1.0 Handoff Envelope, FIXED) */
 
 /* ── Stock Quansheng PY32F071 BL State Addresses (only read when STOCK_K1=1) ── */
 .equ STOCK_BL_STATE,    0x2000001C  /* [+4]=state, [+5]=hs, [+6]=cur, [+8]=tot */
@@ -59,6 +60,7 @@
 .equ ST_FLASH_CUR,      44
 .equ ST_STALL_TICKS,    46
 .equ ST_PREV_CNDTR,     48
+.equ ST_K10_BAR_COL,    50
 
 /* ── DfuHookState Flag Bitmasks ─────────────────────────────────────────────── */
 .equ FLAG_STOCK_K1,     0x01
@@ -70,6 +72,8 @@
 .equ FLAG_NO_TAP,       0x40
 .equ FLAG_KBHP_VALID,   0x80
 .equ FLAG_HAS_RECOVERY, 0x100
+.equ FLAG_K10PRO,       0x200
+.equ FLAG_K10_SPLASH,   0x400
 
 /* ── KbhpEnvelope Live Telemetry Block (base = KBHP_SRAM_ADDR + 0x30, 16 B) ─── */
 .equ KBHP_LIVE_BASE,    0x30

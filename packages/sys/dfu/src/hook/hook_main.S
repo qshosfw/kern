@@ -34,6 +34,10 @@ dfu_systick_isr:
     ldr r4, =DFU_SRAM_STATE
     ldr r5, [r4, #ST_FLAGS]
 
+    // On UV-K10 Pro, PB6 is LCD_RLED (not MENU col) and exit is via rotary power switch (PB7)
+    lsrs r0, r5, #10            // bit 9 = FLAG_K10PRO
+    bcs 4f
+
     // 2. Scan Side1 (PB15 direct), EXIT (PB3 Col 4 + PB15), and MENU (PB6 Col 1 + PB15)
     //    r7 = key kind: 0 = Side1, 1 = EXIT, 2 = MENU
     movs r7, #0
@@ -117,7 +121,8 @@ dfu_systick_isr:
     // - MSP 4-byte aligned in SRAM 0x2000_0400..=0x2000_4000
     // - Reset, NMI, and HardFault vectors all odd Thumb pointers inside 0x0800_2840..0x0802_0000
     // - First word at *(Reset & !3) is neither erased (0xFFFF_FFFF) nor 0x0000_0000
-    ldr r0, =APP_FLASH_BASE
+    ldr r0, =KBHP_SRAM_ADDR
+    ldr r0, [r0, #0x28]         // app_flash_base (0x0800_2800 K1 / 0x0800_2000 K10Pro)
     ldr r1, [r0, #0]
     lsls r2, r1, #30
     bne 3f
@@ -335,8 +340,12 @@ dfu_systick_isr:
     mvns r0, r0
     str r0, [sp, #8]
 
-    ldr r2, =STOCK_BL_STATE     // [+4]=state, [+5]=hs, [+6]=cur, [+8]=tot
+    ldr r2, =STOCK_BL_STATE     // K1: [+4]=state, [+5]=hs, [+6]=cur, [+8]=tot; K10Pro: [+4]=state, [+6]=hs, [+8]=cur, [+10]=tot
     ldrb r0, [r2, #4]
+    lsrs r1, r5, #10            // bit 9 = FLAG_K10PRO
+    bcc 340f
+    adds r2, #2                 // K10Pro: r2=0x2000_001E -> [+4]=hs(0x22), [+6]=cur(0x24), [+8]=tot(0x26)
+340:
     cmp r0, #3
     beq 5f
     cmp r0, #2
@@ -382,21 +391,18 @@ dfu_systick_isr:
     ldrh r1, [r2, #8]           // tot_pages
     str r1, [sp, #4]
 
-    // Shared pct calculation: r0=num, r1=den -> r2=0..=100, then fall into 51:
+    // Shared pct calculation via udiv32: r0=num, r1=den -> r2=0..=100, then fall into 51:
 50:
     movs r3, #100
     muls r0, r3, r0
     movs r2, #0
     cmp r1, #0
     beq 51f
-501:
+    bl udiv32
+    movs r2, r0
     cmp r2, #100
-    bhs 51f
-    cmp r0, r1
-    blo 51f
-    subs r0, r0, r1
-    adds r2, r2, #1
-    b 501b
+    bls 51f
+    movs r2, #100
 51:
     str r2, [sp, #8]
     movs r5, #0
@@ -463,7 +469,14 @@ dfu_systick_isr:
     // the connection arrow carries live link state.
     movs r5, #0xFF
     movs r6, #0xFF
-    ldrb r2, [r2, #5]           // hs (0/1)
+    ldr r0, [r4, #ST_FLAGS]
+    lsrs r0, r0, #10            // bit 9 = FLAG_K10PRO
+    bcs 661f
+    ldrb r2, [r2, #5]           // UV-K1: hs at 0x2000_0021
+    b 662f
+661:
+    ldrb r2, [r2, #4]           // K10Pro: hs at 0x2000_0022 (r2=0x2000_001E)
+662:
     cmp r2, #0
     beq 62f
     movs r7, #2                 // banner 2: "Ready to flash"
@@ -502,6 +515,49 @@ dfu_systick_isr:
     ldrh r0, [r4, #ST_FLASH_ELAPSED]
     strh r0, [r3, #KBHP_LIVE_ELAPSED]
 700:
+    // 5c. UV-K10 Pro stock LCD override & SPI1 collision guard:
+    //     - If PB2 (LCD_CS) is LOW, stock BL is mid-SPI1 -> skip LCD updates this tick.
+    //     - Once stock BL finishes its 1-time startup blit (state != 0), overwrite all 8 pages
+    //       with our RLE Kern DFU screen.
+    //     - During flashing, whenever stock BL updates its Page-3 progress stripe (0x2000_0021),
+    //       immediately scrub Page 3 cleanly from our RLE snapshot.
+    ldr r0, [r4, #ST_FLAGS]
+    lsrs r1, r0, #10            // bit 9 = FLAG_K10PRO
+    bcc 709f
+    ldr r1, =GPIOB_BASE
+    ldr r1, [r1, #0x10]         // GPIOB->IDR
+    lsrs r1, r1, #3             // bit 2 = PB2 (LCD_CS)
+    bcs 706f
+    b 99f                       // CS LOW -> stock BL busy on SPI1, skip LCD this tick
+706:
+    ldr r2, [r4, #ST_TICK]
+    cmp r2, #15                 // wait ~500 ms for stock BL 0x08000A10/0x08000998 init to finish
+    bhs 707f
+    b 99f
+707:
+    ldr r1, =STOCK_BL_STATE
+    ldrb r2, [r1, #5]           // 0x2000_0021 (K10Pro last_bar_col on Page 3)
+    lsrs r3, r0, #11            // bit 10 = FLAG_K10_SPLASH
+    bcc 708f                    // first time after stock BL init -> overwrite entire screen!
+    ldrh r3, [r4, #ST_K10_BAR_COL]
+    cmp r2, r3
+    beq 709f
+708:
+    strh r2, [r4, #ST_K10_BAR_COL]
+    movs r3, #4
+    lsls r3, r3, #8             // 0x400 = FLAG_K10_SPLASH
+    orrs r0, r0, r3
+    movs r3, #FLAG_ARROW_VIS
+    eors r0, r0, r3
+    str r0, [r4, #ST_FLAGS]
+    bl k10_restore_screen       // overwrite stock BL box / Page-3 stripe with Kern DFU screen!
+    movs r0, #0
+    mvns r0, r0                 // 0xFFFF_FFFF -> force dynamic strips to repaint on top
+    str r0, [r4, #ST_LAST_CAPSULE]
+    strh r0, [r4, #ST_LAST_BANNER]
+    strh r0, [r4, #ST_LAST_CUTOUT]
+    str r0, [r4, #ST_LAST_TOP]
+709:
 
     // 6a. Page 4 (`0xB4`): shows 6 px progress bar while flashing/complete/aborted,
     //     or expressive primary status title (`DFU_SRAM_TITLES`, 64 B @ X=32..95) when idle.

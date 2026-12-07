@@ -34,11 +34,11 @@ static u32 pget(const KrxApiTable* api, u8 prop) {
 }
 
 __attribute__((noinline))
-static u8 probe_rvct_trampoline(u32 out[3]) {
+static u8 probe_rvct_trampoline(u32 out[3], u32 rom_len) {
     const u8* base = (const u8*)DFU_BL_FLASH_BASE;
     u32 reset = *(const volatile u32*)(base + 4);
     u32 pc_off = (reset - DFU_BL_FLASH_BASE) & ~1u;
-    if (!(reset & 1u) || pc_off < 8u || pc_off > 0x26F8u) return 0u;
+    if (!(reset & 1u) || pc_off < 8u || pc_off + 8u > rom_len) return 0u;
     out[0] = *(const volatile u32*)base;
     for (u32 step = 0u; step < 2u; step++) {
         u32 off = pc_off + (step << 2);
@@ -47,7 +47,7 @@ static u8 probe_rvct_trampoline(u32 out[3]) {
             return 0u;
         }
         u32 lit = ((off + 4u) & ~3u) + ((u32)base[off] << 2);
-        if (lit > 0x26FCu) return 0u;
+        if (lit + 4u > rom_len) return 0u;
         out[step + 1] = *(const volatile u32*)(base + lit);
     }
     return 1u;
@@ -110,19 +110,20 @@ u32 leaf4_entry(u32 op, const KrxApiTable* api, void* param) {
     env->bl_vid_pid = vid_pid;
 
     const char* fb_ver = 0;
-    if (!is_k10pro && probe_rvct_trampoline(st->tramp)) {
+    if (probe_rvct_trampoline(st->tramp, bl_rom_len)) {
         st->use_hook = 1u;
         flags |= KBHP_FLAG_HOOK_ACTIVE;
-        u8 has_xor = scan_tag8((const u8*)0x08001F00u, 0x0800u, 0xE6146C16u, 0x400D912Eu);
-        if (vid_pid == DFU_STOCK_VID_PID && has_xor && has_ver &&
-            env->bl_ver[0] == '7' && env->bl_ver[2] == '0' && (u8)(env->bl_ver[3] - '0') <= 3u) {
+        if (is_k10pro && has_ver && env->bl_ver[0] == '8') {
+            env->bl_kind = KBHP_BL_STOCK_K10PRO;
+        } else if (!is_k10pro && vid_pid == DFU_STOCK_VID_PID &&
+                   scan_tag8((const u8*)0x08001F00u, 0x0800u, 0xE6146C16u, 0x400D912Eu) &&
+                   has_ver && env->bl_ver[0] == '7' && env->bl_ver[2] == '0' &&
+                   (u8)(env->bl_ver[3] - '0') <= 3u) {
             env->bl_kind = KBHP_BL_STOCK_K1;
         } else {
             env->bl_kind = KBHP_BL_STOCK_SAFE;
             if (!has_ver) fb_ver = "Stock";
         }
-    } else if (is_k10pro && has_ver && env->bl_ver[0] == '8') {
-        env->bl_kind = KBHP_BL_STOCK_K10PRO;
     } else if (vid_pid == DFU_MOTO_VID_PID ||
                scan_tag8(rom, bl_rom_len, 0x6F746F4Du, 0u)) {
         env->bl_kind = KBHP_BL_MOTO;

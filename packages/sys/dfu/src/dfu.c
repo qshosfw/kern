@@ -79,6 +79,30 @@ static void dfu_move_bytes(u8* dst, const u8* src, u32 len) {
     }
 }
 
+__attribute__((noinline))
+static void dfu_packbits_rle(u8* dst, const u8* src, u32 len, u32 cap) {
+    u32 si = 0u, di = 0u;
+    while (si < len && di + 2u <= cap) {
+        u32 run = 1u;
+        while (si + run < len && run < 128u && src[si + run] == src[si]) run++;
+        if (run >= 3u) {
+            dst[di++] = (u8)(257u - run);
+            dst[di++] = src[si];
+            si += run;
+        } else {
+            u32 start = si;
+            while (si < len && (si - start) < 128u) {
+                if (si + 2u < len && src[si] == src[si + 1u] && src[si] == src[si + 2u]) break;
+                si++;
+            }
+            u32 n = si - start;
+            if (di + 1u + n > cap) break;
+            dst[di++] = (u8)(n - 1u);
+            while (start < si) dst[di++] = src[start++];
+        }
+    }
+}
+
 __attribute__((noreturn, noinline))
 static void handoff_to_bootloader(void) {
     u32 bl_limit = g_state.kbhp.app_flash_base - 0x100u;
@@ -87,14 +111,18 @@ static void handoff_to_bootloader(void) {
     u8 use_hook = g_state.use_hook && (hook_len <= DFU_SRAM_CODE_MAX) &&
                   dfu_vectors_sane(g_state.tramp[0], g_state.tramp[1], bl_limit) &&
                   dfu_vectors_sane(g_state.tramp[0], g_state.tramp[2], bl_limit);
-    u8 is_stock_k1 = (g_state.kbhp.bl_kind == KBHP_BL_STOCK_K1) ? 1u : 0u;
+    u8 is_stock = (g_state.kbhp.bl_kind == KBHP_BL_STOCK_K1 ||
+                   g_state.kbhp.bl_kind == KBHP_BL_STOCK_K10PRO) ? 1u : 0u;
 
     dfu_move_bytes((u8*)KBHP_SRAM_ADDR, (const u8*)&g_state.kbhp, sizeof(KbhpEnvelope));
 
-    if (use_hook && is_stock_k1 && g_state.has_stage) {
+    if (use_hook && is_stock && g_state.has_stage) {
         dfu_move_bytes((u8*)DFU_SRAM_VIDPID, g_state.sram_vidpid, sizeof(g_state.sram_vidpid));
         dfu_move_bytes((u8*)DFU_SRAM_ARROW, g_state.sram_arrow, sizeof(g_state.sram_arrow));
-        dfu_move_bytes((u8*)DFU_SRAM_BANNERS, g_state.stage_buf, DFU_BANNERS_BYTES + DFU_TITLES_BYTES);
+        dfu_move_bytes((u8*)DFU_SRAM_BANNERS, g_state.fb_ptr, DFU_BANNERS_BYTES + DFU_TITLES_BYTES);
+        if (k10pro) {
+            dfu_move_bytes((u8*)DFU_SRAM_SPLASH, g_state.stage_buf, DFU_SRAM_SPLASH_MAX);
+        }
     }
 
     dfu_quiesce_hw(use_hook ? (1u << 12) : 0u, k10pro);
@@ -109,8 +137,9 @@ static void handoff_to_bootloader(void) {
 
         DfuHookState* hs = (DfuHookState*)DFU_SRAM_STATE;
         dfu_zero_bytes((u8*)hs, sizeof(DfuHookState));
-        hs->flags = (u32)is_stock_k1 | HOOK_FLAG_ARROW_VIS | HOOK_FLAG_KBHP_VALID |
-                    (g_state.has_recovery ? HOOK_FLAG_HAS_RECOVERY : 0u);
+        hs->flags = (u32)is_stock | HOOK_FLAG_ARROW_VIS | HOOK_FLAG_KBHP_VALID |
+                    (g_state.has_recovery ? HOOK_FLAG_HAS_RECOVERY : 0u) |
+                    (k10pro ? HOOK_FLAG_K10PRO : 0u);
         hs->last_capsule     = 0xFFFFFFFFu;
         hs->usb_miss_cnt     = 4u;
         hs->kbhp_addr        = KBHP_SRAM_ADDR;
@@ -150,8 +179,9 @@ static void handoff_to_bootloader(void) {
 __attribute__((noreturn))
 static void enter_dfu_session(const KrxApiTable* api) {
     u32 base_addr = (u32)dfu_root_base;
-    g_state.ui.softbar = root_draw_softbar;
-    g_state.stage_buf  = (u8*)(base_addr + DFU_STAGE_OFFSET);
+    g_state.ui.softbar  = root_draw_softbar;
+    g_state.ui.pack_rle = dfu_packbits_rle;
+    g_state.stage_buf   = (u8*)(base_addr + DFU_STAGE_OFFSET);
 
     static const u8 LEAVES[3] = { DFU_LEAF_PROBE, DFU_LEAF_SPLASH, DFU_LEAF_STAGE };
     for (u32 i = 0u; i < 3u; i++) krx_leaf_call(api, LEAVES[i], (u32)&g_state);

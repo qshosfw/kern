@@ -7,8 +7,8 @@ icon = "UPLOAD"
 caps = ["STORAGE_READ", "DISPLAY_DIRECT", "POWER_MANAGE", "PREFERENCES", "KEYPAD", "TASK_CONTROL", "SERVICE_REGISTRY"]
 src = "src"
 root = "dfu.c"
-# Resident root must end before stage_buf.
-root_max = 4160
+# Resident root must end before 512 B K10Pro splash RLE buffer at arena[4608..5120).
+root_max = 4608
 blocks = [
     "leaf1_splash.c",
     "leaf2_modal.c",
@@ -20,7 +20,7 @@ blocks = [
 [[blob]]
 src = "src/hook/dfu_hook.S"
 entry = "__dfu_hook_start"
-max = 2304
+max = 2560
 
 # Placement in Settings -> System.
 [[action]]

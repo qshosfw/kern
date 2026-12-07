@@ -46,18 +46,20 @@ static inline u8 dfu_is_k10pro(void) {
 }
 
 /* ── Upper-SRAM Runtime Arena (invisible to stock BL & Moto) ────────────────── */
+#define DFU_SRAM_SPLASH      0x20002E00u /* 512 B PackBits RLE Kern DFU screen (K10Pro, > MSP 0x2D80) */
+#define DFU_SRAM_SPLASH_MAX  512u
 #define DFU_SRAM_BANNERS     0x20003000u /* 8 x 80 B = 640 B (Page 5) */
 #define DFU_SRAM_TITLES      0x20003280u /* 5 x 64 B = 320 B (Page 4 idle titles) */
-#define DFU_SRAM_ARROW       0x20003540u
-#define DFU_SRAM_VIDPID      0x20003580u
-#define KBHP_SRAM_ADDR       0x200035C0u
-#define DFU_SRAM_VTOR        0x20003600u
-#define DFU_SRAM_STATE       0x200036C0u
-#define DFU_SRAM_CODE        0x20003700u
-#define DFU_SRAM_CODE_MAX    0x00000900u /* 2,304 B */
+#define DFU_SRAM_ARROW       0x200033C0u /* 2 x 19 B = 38 B */
+#define DFU_SRAM_VTOR        0x20003400u /* 192 B, 256-byte aligned relocated vectors */
+#define DFU_SRAM_STATE       0x200034C0u /* 64 B, DfuHookState */
+#define DFU_SRAM_VIDPID      0x20003500u /* 40 B */
+#define KBHP_SRAM_ADDR       0x200035C0u /* 64 B, KBHP v1.0 Handoff Envelope (FIXED) */
+#define DFU_SRAM_CODE        0x20003600u /* 2,560 B max, dual-target dfu_hook.bin */
+#define DFU_SRAM_CODE_MAX    0x00000A00u /* 2,560 B */
 
-/* Staging window inside TRANSIENT_ARENA[4160..5120): 960 B = 640 B banners + 320 B titles */
-#define DFU_STAGE_OFFSET     4160u
+/* Staging window inside TRANSIENT_ARENA[4608..5120): 512 B PackBits RLE K10Pro splash */
+#define DFU_STAGE_OFFSET     4608u
 #define DFU_BANNERS_BYTES    (8u * 80u)
 #define DFU_TITLES_BYTES     (5u * 64u)
 
@@ -134,6 +136,8 @@ static inline u8 dfu_is_k10pro(void) {
 #define HOOK_FLAG_NO_TAP_TOGGLE (1u << 6)
 #define HOOK_FLAG_KBHP_VALID    (1u << 7)
 #define HOOK_FLAG_HAS_RECOVERY  (1u << 8)
+#define HOOK_FLAG_K10PRO        (1u << 9)
+#define HOOK_FLAG_K10_SPLASH_OK (1u << 10)
 
 /*
  * 64-byte (2^6) KBHP v1.0 Handoff Envelope at 0x2000_35C0.
@@ -206,7 +210,7 @@ typedef struct {
     u16 last_flash_cur;   /* +0x2C (44) */
     u16 stall_ticks;      /* +0x2E (46) */
     u16 prev_cndtr;       /* +0x30 (48) */
-    u16 _pad0;            /* +0x32 (50) */
+    u16 k10_bar_col;      /* +0x32 (50) */
     u32 _reserved[3];     /* +0x34..0x3F (52..63) */
 } DfuHookState;
 
