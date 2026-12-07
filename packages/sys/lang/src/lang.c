@@ -48,6 +48,7 @@ typedef struct {
     u16 scan_off;
     u8 cur_path[32];
     u8 scratch[128];
+    u8 out_pool[128];
 } State;
 
 static State g;
@@ -244,8 +245,71 @@ static void step_sel(i8 dir) {
     if (g.sel >= g.top + VISIBLE_ROWS) g.top = g.sel - (VISIBLE_ROWS - 1u);
 }
 
+/* Materialize selected .lng pack as an uncompressed flat LNG1 table at /sys/lang.active
+ * so resident firmware needs 0 BPE code (~500 B Flash, 4 B .bss, 0 B Zone A SRAM). */
+static void materialize_active_pack(const KrxApiTable* api, const u8* src_path, u8 plen) {
+    u8 hdr[16];
+    if (krx_fs_read_at(api, src_path, plen, 0, hdr, 16) != 16) return;
+    u32 cnt = r16(hdr + 6);
+    u8 is_bpe = (hdr[13] & LANG_FLAG_BPE) != 0;
+    if (!is_bpe || !cnt) {
+        /* Already uncompressed: remove stale /sys/lang.active so firmware binds src_path directly. */
+        krx_call(api, OP_FS_META, SUB_FS_META_REMOVE, (u32)"/sys/lang.active", 16u);
+        return;
+    }
+    u8* dict = g.scratch;
+    if (krx_fs_read_at(api, src_path, plen, 16u, dict, BPE_DICT_BYTES) != BPE_DICT_BYTES) return;
+    u32 src_idx_base = 16u + BPE_DICT_BYTES;
+    u32 src_pool_base = src_idx_base + (cnt << 3);
+
+    /* Pass 1: write uncompressed 16 B header + rebuilt 8 B index entries. */
+    hdr[13] &= (u8)~LANG_FLAG_BPE;
+    if (krx_fs_write(api, (const u8*)"/sys/lang.active", 16, hdr, 16) != 0u) return;
+
+    u32 dst_soff = 0;
+    u8 ent[8];
+    u8 raw[64];
+    for (u32 i = 0; i < cnt; i++) {
+        if (krx_fs_read_at(api, src_path, plen, src_idx_base + (i << 3), ent, 8) != 8) return;
+        u32 n = ent[7];
+        u32 soff = (u32)r16(ent + 4) | ((u32)ent[6] << 16);
+        u32 dec_len = 0;
+        if (n > 0 && n <= 64u &&
+            krx_fs_read_at(api, src_path, plen, src_pool_base + soff, raw, (u16)n) == n) {
+            dec_len = bpe_expand(dict, raw, n, g.out_pool, 64u);
+        }
+        ent[4] = (u8)dst_soff;
+        ent[5] = (u8)(dst_soff >> 8);
+        ent[6] = (u8)(dst_soff >> 16);
+        ent[7] = (u8)dec_len;
+        krx_fs_append(api, (const u8*)"/sys/lang.active", 16, ent, 8);
+        dst_soff += dec_len;
+    }
+    /* Pass 2: append expanded UTF-8 strings into the flat string pool. */
+    for (u32 i = 0; i < cnt; i++) {
+        if (krx_fs_read_at(api, src_path, plen, src_idx_base + (i << 3), ent, 8) != 8) return;
+        u32 n = ent[7];
+        u32 soff = (u32)r16(ent + 4) | ((u32)ent[6] << 16);
+        if (n > 0 && n <= 64u &&
+            krx_fs_read_at(api, src_path, plen, src_pool_base + soff, raw, (u16)n) == n) {
+            u32 dec_len = bpe_expand(dict, raw, n, g.out_pool, 64u);
+            if (dec_len > 0) {
+                krx_fs_append(api, (const u8*)"/sys/lang.active", 16, g.out_pool, (u16)dec_len);
+            }
+        }
+    }
+}
+
 static void apply_selection(const KrxApiTable* api) {
     if (!g.scan_done || g.sel >= g.count) return;
+    if (g.sel == 0) {
+        krx_call(api, OP_FS_META, SUB_FS_META_REMOVE, (u32)"/sys/lang.active", 16u);
+    } else {
+        u8 full[32];
+        const LangEntry* e = &g.items[g.sel];
+        build_lang_path(full, e->file, slen(e->file, 19));
+        materialize_active_pack(api, full, (u8)slen(full, 31));
+    }
     u8* cfg = g.scratch;
     if (krx_fs_read(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN) < SYS_CFG_LEN) {
         krx_ui_show_toast(api, (const u8*)"Config error", 12, 1000);
