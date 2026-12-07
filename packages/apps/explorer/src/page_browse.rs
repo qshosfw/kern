@@ -24,8 +24,12 @@ fn render_list(api: &KrxApiTable, st: &State) {
                 let mut sbuf = [0u8; 10];
                 let val = if ent.is_dir != 0 {
                     if st.cur_dir_len == 0 {
-                        let p = push_u16_dec(&mut sbuf, 0, ent.size.min(999) as u16, 1);
-                        subslice(&sbuf, 0, p)
+                        if ent.size == COUNT_PENDING {
+                            b"..." as &[u8]
+                        } else {
+                            let p = push_u16_dec(&mut sbuf, 0, ent.size.min(999) as u16, 1);
+                            subslice(&sbuf, 0, p)
+                        }
                     } else {
                         b"DIR" as &[u8]
                     }

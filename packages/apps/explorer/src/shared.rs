@@ -16,6 +16,10 @@ pub const MODAL_DEL: u8 = 2;
 
 pub const CMD_SCAN_DIR: u32 = 1;
 pub const CMD_RENDER_LIST: u32 = 2;
+pub const CMD_SCAN_STEP: u32 = 3;
+
+pub const SCAN_DONE: u8 = 0xFF;
+pub const COUNT_PENDING: u32 = u32::MAX;
 
 pub const CMD_RENDER_DETAIL: u32 = 1;
 
@@ -56,7 +60,7 @@ pub struct State {
     pub held_key: u8,
     pub repeat_steps: u8,
     pub is_dir_sel: u8,
-    pub _pad: u8,
+    pub scan_pos: u8,
     pub cur_y: i16,
     pub target_y: i16,
     pub repeat_ms: u16,

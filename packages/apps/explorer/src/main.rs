@@ -98,7 +98,6 @@ fn nav_dir(k: u8, flip: bool) -> i8 {
 #[inline(never)]
 fn scan_current_dir(api: &KrxApiTable, st: &mut State) {
     call_block(api, 0, CMD_SCAN_DIR, st as *const State);
-    sync_scroll(api, st, false);
     update_dir_title(api, st);
 }
 
@@ -195,6 +194,9 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
         let d = st.target_y - st.cur_y;
         if d != 0 {
             st.cur_y += if d > 0 { (d + 3) >> 2 } else { (d - 3) >> 2 };
+            redraw = true;
+        } else if st.view == 0 && st.scan_pos != SCAN_DONE {
+            call_block(api, 0, CMD_SCAN_STEP, st as *const State);
             redraw = true;
         }
         if st.held_key != 0 && st.view == 0 {
