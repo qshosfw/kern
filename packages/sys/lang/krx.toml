@@ -1,4 +1,4 @@
-name = "Language & Fonts"
+name = "Language"
 output = "lang.mod"
 author = "KERN-SYS"
 type = "module"
@@ -17,7 +17,7 @@ root = "lang.c"
 [[action]]
 scope = ["HOOK"]
 hook = "settings.language"
-label = "Language & Fonts"
+label = "Language"
 
 icon_8 = """
 .######.

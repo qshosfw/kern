@@ -1,22 +1,24 @@
-/* KERN Language & Fonts Manager (/apps/lang.mod, P1 Paged Module).
+/* KERN Language Picker (/apps/lang.mod).
  *
  * Hooks into Settings -> Language via `settings.language`.
- * - Zero resident MCU Flash and zero resident SRAM overhead.
- * - Tab 0 (Languages): zero-lag cached list of Built-in English + all /user/lang/*.lng
- *   packs (built-in or custom), showing native/ASCII label, entry count, and active state.
- *   Selecting a pack updates /pref/system.cfg with CRC-32 and reloads live (no reboot).
- * - Tab 1 (Fonts): zero-lag inspector of /user/fonts/*.fnt packs (tiny5, cjk_ja, cjk_zh,
- *   or custom <cc>.fnt), showing glyph count and cell dimensions (WxH).
+ * - Zero resident MCU Flash and zero SRAM overhead when closed.
+ * - Zero-lag cached list of built-in English + all /user/lang/*.lng packs
+ *   (built-in or custom), resolving `__LANG_ASCII__` display names (including
+ *   BPE-compressed LNG1 packs) with capitalized filename fallback.
+ * - Writes /pref/system.cfg with hardware CRC-32 and reloads live (no reboot).
  */
 #include <krx.h>
 
-#define MAX_ITEMS     16u
+#define MAX_LANGS     24u
 #define VISIBLE_ROWS  4u
 #define ROW_H         12
 #define LIST_Y        11
 
-#define LNG1_IDENT    0x4C4E4731u /* "LNG1" */
-#define FNT1_IDENT    0x464E5431u /* "FNT1" */
+#define LNG1_IDENT      0x4C4E4731u /* "LNG1" */
+#define LANG_FLAG_BPE   (1u << 2)
+#define BPE_DICT_BYTES  96u
+#define LANG_ASCII_HASH 0xA0F4EFCDu /* fnv1a_32("__LANG_ASCII__") */
+
 #define SYS_CFG_LEN   80u
 #define OFF_ACTIVE    40u
 #define OFF_PATH      44u
@@ -32,25 +34,25 @@ typedef struct {
 typedef struct {
     u8 file[20];
     u8 label[18];
-    u16 count;
-    u8 a; /* lang: flags; font: cell_w */
-    u8 b; /* lang: font_hint; font: cell_h */
-} Entry;
+} LangEntry;
 
 typedef struct {
-    Entry items[MAX_ITEMS];
+    LangEntry items[MAX_LANGS];
     u8 count;
     u8 sel;
     u8 top;
-    u8 tab; /* 0 = Languages, 1 = Fonts */
-    u8 active_idx; /* 0 = English, 1.. = pack */
+    u8 active_idx;
     u8 cur_active;
     u8 cur_path[32];
+    u8 scratch[128];
 } State;
 
 static State g;
 
 static u16 r16(const u8* p) { return (u16)p[0] | ((u16)p[1] << 8); }
+static u32 r32_le(const u8* p) {
+    return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
 static u32 r32_be(const u8* p) {
     return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
 }
@@ -64,122 +66,160 @@ static u8 eq_bytes(const u8* a, const u8* b, u32 n) {
     for (u32 i = 0; i < n; i++) if (a[i] != b[i]) return 0;
     return 1;
 }
-static u8 ends_with(const u8* s, u32 n, const char* suf) {
-    if (n < 4) return 0;
-    for (u32 i = 0; i < 4; i++) if (s[n - 4 + i] != (u8)suf[i]) return 0;
-    return 1;
+static u8 is_lng(const u8* s, u32 n) {
+    return n >= 5 && s[n - 4] == '.' && s[n - 3] == 'l' && s[n - 2] == 'n' && s[n - 1] == 'g';
 }
 
-static u32 fmt_u16(u8* dst, u16 v) {
-    u8 tmp[6]; u32 n = 0;
-    do {
-        u16 q = (u16)(((u32)v * 52429u) >> 19);
-        u8 r = (u8)(v - q * 10u);
-        tmp[n++] = (u8)('0' + r);
-        v = q;
-    } while (v && n < 6);
-    for (u32 i = 0; i < n; i++) dst[i] = tmp[n - 1 - i];
-    return n;
+static void build_lang_path(u8* dst, const u8* name, u32 nlen) {
+    cpy(dst, (const u8*)"/user/lang/", 11u);
+    u32 take = nlen < 20u ? nlen : 20u;
+    cpy(dst + 11u, name, take);
+    dst[11u + take] = 0;
 }
 
-static void set_title(const KrxApiTable* api, const char* title) {
+static u32 bpe_expand(const u8* dict, const u8* src, u32 n, u8* out, u32 cap) {
+    u8 stk[16];
+    u32 w = 0;
+    for (u32 i = 0; i < n; i++) {
+        u32 sp = 1;
+        stk[0] = src[i];
+        while (sp > 0) {
+            u8 c = stk[--sp];
+            if (c >= 0xD0u) {
+                u32 p = ((u32)(c - 0xD0u)) << 1;
+                if (p + 1u < BPE_DICT_BYTES && sp + 2u <= 16u) {
+                    stk[sp++] = dict[p + 1u];
+                    stk[sp++] = dict[p];
+                    continue;
+                }
+            }
+            if (w >= cap) return w;
+            out[w++] = c;
+        }
+    }
+    return w;
+}
+
+/* Look up `__LANG_ASCII__` inside a validated LNG1 pack (`0` if absent). */
+static u32 read_pack_label(const KrxApiTable* api, const u8* path, u8 plen,
+                           const u8* hdr, u8* out, u32 cap) {
+    u32 cnt = r16(hdr + 6);
+    if (!cnt) return 0;
+    u8 is_bpe = (hdr[13] & LANG_FLAG_BPE) != 0;
+    u32 idx_base = is_bpe ? (16u + BPE_DICT_BYTES) : 16u;
+    u32 lo = 0, hi = cnt;
+    u8 ent[8];
+    u8 found = 0;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        if (krx_fs_read_at(api, path, plen, idx_base + (mid << 3), ent, 8) != 8) return 0;
+        u32 h = r32_le(ent);
+        if (h == LANG_ASCII_HASH) { found = 1; break; }
+        if (h < LANG_ASCII_HASH) lo = mid + 1u; else hi = mid;
+    }
+    if (!found || !ent[7]) return 0;
+    u32 n = ent[7];
+    u32 soff = (u32)r16(ent + 4) | ((u32)ent[6] << 16);
+    u32 off = idx_base + (cnt << 3) + soff;
+    if (is_bpe) {
+        if (n > 32u) return 0;
+        u8* dict = g.scratch;
+        u8* raw = g.scratch + BPE_DICT_BYTES;
+        if (krx_fs_read_at(api, path, plen, 16u, dict, BPE_DICT_BYTES) != BPE_DICT_BYTES) return 0;
+        if (krx_fs_read_at(api, path, plen, off, raw, (u16)n) != n) return 0;
+        return bpe_expand(dict, raw, n, out, cap);
+    }
+    if (n > cap) n = cap;
+    return (krx_fs_read_at(api, path, plen, off, out, (u16)n) == n) ? n : 0;
+}
+
+static void set_title(const KrxApiTable* api) {
     KrxStatusBar sb;
     u8* p = (u8*)&sb;
     for (u32 i = 0; i < sizeof(sb); i++) p[i] = 0;
     sb.flags = KRX_STATUS_VISIBLE | KRX_STATUS_DIVIDER | KRX_STATUS_CUSTOM_TITLE;
-    u32 n = slen((const u8*)title, 15);
-    cpy((u8*)sb.title, (const u8*)title, n);
+    cpy((u8*)sb.title, (const u8*)"Language", 8);
     krx_call(api, OP_UI_MODAL, SUB_UI_MODAL_SET_BAR, (u32)&sb, 0);
 }
 
-static void load_current_cfg(const KrxApiTable* api) {
-    u8 cfg[SYS_CFG_LEN];
+static void scan_languages(const KrxApiTable* api) {
+    g.count = 0;
+    g.sel = 0;
+    g.top = 0;
+    g.active_idx = 0;
     g.cur_active = 0;
     g.cur_path[0] = 0;
+
+    u8* cfg = g.scratch;
     if (krx_fs_read(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN) >= SYS_CFG_LEN) {
         g.cur_active = cfg[OFF_ACTIVE];
         cpy(g.cur_path, cfg + OFF_PATH, 31);
         g.cur_path[31] = 0;
     }
-}
 
-static void build_path(u8* dst, const char* dir, u32 dlen, const u8* name, u32 nlen) {
-    cpy(dst, (const u8*)dir, dlen);
-    dst[dlen] = '/';
-    u32 take = nlen < (31u - dlen - 1u) ? nlen : (31u - dlen - 1u);
-    cpy(dst + dlen + 1u, name, take);
-    dst[dlen + 1u + take] = 0;
-}
+    LangEntry* en = &g.items[g.count++];
+    en->file[0] = 0;
+    cpy(en->label, (const u8*)"English", 8);
 
-static void scan_tab(const KrxApiTable* api) {
-    g.count = 0;
-    g.sel = 0;
-    g.top = 0;
-    g.active_idx = 0xFF;
-
-    if (g.tab == 0) {
-        load_current_cfg(api);
-        Entry* en = &g.items[g.count++];
-        en->file[0] = 0;
-        cpy(en->label, (const u8*)"English", 8);
-        en->count = 0; en->a = 0; en->b = 0;
-        if (!g.cur_active) g.active_idx = 0;
-    }
-
-    const char* dir = (g.tab == 0) ? "/user/lang" : "/user/fonts";
-    u32 dlen = (g.tab == 0) ? 10u : 11u;
-    const char* ext = (g.tab == 0) ? ".lng" : ".fnt";
     u32 off = 0;
     KrxDirEntry de;
     u8 full[32];
     u8 hdr[16];
 
-    while (g.count < MAX_ITEMS) {
+    while (g.count < MAX_LANGS) {
         KrxFsReq r;
-        r.path = (const u8*)dir; r.buf = (u8*)&de; r.offset = off;
-        r.len = 1; r.path_len = (u8)dlen; r.extra = 0;
+        r.path = (const u8*)"/user/lang"; r.buf = (u8*)&de; r.offset = off;
+        r.len = 1; r.path_len = 10; r.extra = 0;
         if (krx_call(api, OP_FS_READ, SUB_FS_READ_LIST_DIR, (u32)&r, 0) == 0) break;
         off++;
         if (de.is_dir) continue;
         u32 nlen = slen(de.name, 19);
-        if (!ends_with(de.name, nlen, ext)) continue;
+        if (!is_lng(de.name, nlen)) continue;
 
-        build_path(full, dir, dlen, de.name, nlen);
+        build_lang_path(full, de.name, nlen);
         u32 flen = slen(full, 31);
         if (krx_fs_read_at(api, full, (u8)flen, 0, hdr, 16) != 16) continue;
-        u32 id = r32_be(hdr);
-        if (g.tab == 0 && (id != LNG1_IDENT || r16(hdr + 4) < 0x0100u)) continue;
-        if (g.tab == 1 && id != FNT1_IDENT) continue;
+        if (r32_be(hdr) != LNG1_IDENT || r16(hdr + 4) < 0x0100u) continue;
 
-        Entry* e = &g.items[g.count];
-        cpy(e->file, de.name, nlen); e->file[nlen] = 0;
-        u32 stem = nlen - 4u;
-        if (stem > 17u) stem = 17u;
-        cpy(e->label, de.name, stem); e->label[stem] = 0;
-        if (e->label[0] >= 'a' && e->label[0] <= 'z') e->label[0] -= 32u;
+        LangEntry* e = &g.items[g.count];
+        cpy(e->file, de.name, nlen);
+        e->file[nlen] = 0;
 
-        if (g.tab == 0) {
-            e->count = r16(hdr + 6);
-            e->a = hdr[13];
-            e->b = hdr[12];
-            if (g.cur_active && slen(g.cur_path, 31) == flen && eq_bytes(g.cur_path, full, flen)) {
-                g.active_idx = g.count;
-                g.sel = g.count;
-            }
+        u32 ln = read_pack_label(api, full, (u8)flen, hdr, e->label, 17u);
+        if (ln > 0) {
+            e->label[ln] = 0;
         } else {
-            e->count = r16(hdr + 6);
-            e->a = hdr[8];
-            e->b = hdr[9];
+            u32 stem = nlen - 4u;
+            if (stem > 17u) stem = 17u;
+            cpy(e->label, de.name, stem);
+            e->label[stem] = 0;
+            if (e->label[0] >= 'a' && e->label[0] <= 'z') e->label[0] -= 32u;
+        }
+
+        if (g.cur_active && slen(g.cur_path, 31) == flen && eq_bytes(g.cur_path, full, flen)) {
+            g.active_idx = g.count;
+            g.sel = g.count;
         }
         g.count++;
     }
     if (g.sel >= VISIBLE_ROWS) g.top = g.sel - (VISIBLE_ROWS - 1u);
-    set_title(api, (g.tab == 0) ? "Languages" : "Fonts");
+    set_title(api);
+}
+
+static void step_sel(i8 dir) {
+    if (g.count <= 1u) return;
+    if (dir < 0) {
+        g.sel = (g.sel == 0) ? (g.count - 1u) : (g.sel - 1u);
+    } else {
+        g.sel = (g.sel + 1u >= g.count) ? 0u : (g.sel + 1u);
+    }
+    if (g.sel < g.top) g.top = g.sel;
+    if (g.sel >= g.top + VISIBLE_ROWS) g.top = g.sel - (VISIBLE_ROWS - 1u);
 }
 
 static void apply_selection(const KrxApiTable* api) {
-    if (g.tab != 0 || g.sel >= g.count) return;
-    u8 cfg[SYS_CFG_LEN];
+    if (g.sel >= g.count) return;
+    u8* cfg = g.scratch;
     if (krx_fs_read(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN) < SYS_CFG_LEN) {
         krx_ui_show_toast(api, (const u8*)"Config error", 12, 1000);
         return;
@@ -189,71 +229,51 @@ static void apply_selection(const KrxApiTable* api) {
     } else {
         cfg[OFF_ACTIVE] = 1;
         for (u32 i = 0; i < 32u; i++) cfg[OFF_PATH + i] = 0;
-        const Entry* e = &g.items[g.sel];
-        u32 nlen = slen(e->file, 19);
-        build_path(cfg + OFF_PATH, "/user/lang", 10u, e->file, nlen);
+        const LangEntry* e = &g.items[g.sel];
+        build_lang_path(cfg + OFF_PATH, e->file, slen(e->file, 19));
     }
     u32 crc = (u32)krx_call(api, OP_SYS_QUERY, SUB_SYS_QUERY_CRC32, (u32)cfg, OFF_CRC);
-    cfg[OFF_CRC] = (u8)crc;
+    cfg[OFF_CRC]     = (u8)crc;
     cfg[OFF_CRC + 1] = (u8)(crc >> 8);
     cfg[OFF_CRC + 2] = (u8)(crc >> 16);
     cfg[OFF_CRC + 3] = (u8)(crc >> 24);
-    krx_fs_write(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN);
-    krx_call(api, OP_SYS_PROP, 0x0100u | 0xFEu, 0, 0); /* reload config live */
-    g.active_idx = g.sel;
-    krx_ui_show_toast(api, g.items[g.sel].label, (u8)slen(g.items[g.sel].label, 17), 900);
+    if (krx_fs_write(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN)) {
+        krx_call(api, OP_SYS_QUERY, SUB_SYS_QUERY_RELOAD, 0u, 0u);
+        g.active_idx = g.sel;
+        krx_ui_show_toast(api, g.items[g.sel].label, (u8)slen(g.items[g.sel].label, 17), 900);
+    }
 }
 
 static void render(const KrxApiTable* api) {
     krx_clear(api);
-    if (g.count == 0) {
-        const char* msg = (g.tab == 0) ? "No .lng packs" : "No .fnt packs";
-        krx_draw_str_align(api, 64, 34, (const u8*)msg, (u8)slen((const u8*)msg, 16),
-                           KRX_FONT_MUMATRIX, COLOR_FILL, KRX_ALIGN_CENTER);
-    } else {
-        u8 val[14];
-        for (u8 i = 0; i < VISIBLE_ROWS && (g.top + i) < g.count; i++) {
-            u8 idx = g.top + i;
-            const Entry* e = &g.items[idx];
-            u32 vn = 0;
-            if (g.tab == 0) {
-                if (idx == g.active_idx) {
-                    cpy(val, (const u8*)"Active", 6); vn = 6;
-                } else if (idx > 0) {
-                    vn = fmt_u16(val, e->count);
-                }
-            } else {
-                vn = fmt_u16(val, e->count);
-                val[vn++] = ' ';
-                vn += fmt_u16(val + vn, e->a);
-                val[vn++] = 'x';
-                vn += fmt_u16(val + vn, e->b);
-            }
-            KrxWidget w;
-            u8* wp = (u8*)&w;
-            for (u32 k = 0; k < sizeof(w); k++) wp[k] = 0;
-            w.y = (i16)(LIST_Y + i * ROW_H);
-            w.h = ROW_H;
-            w.a = (idx == g.sel) ? 1u : 0u; /* ROW_SELECTED */
-            w.b = (g.tab == 0) ? KRX_ICON_FONT : KRX_ICON_FILE_FONT;
-            w.p0 = e->label;
-            w.len0 = (u16)slen(e->label, 17);
-            w.p1 = val;
-            w.len1 = (u16)vn;
-            krx_call(api, OP_UI_WIDGET, KRX_WIDGET_MENU_ITEM, (u32)&w, 0);
+    for (u8 i = 0; i < VISIBLE_ROWS && (g.top + i) < g.count; i++) {
+        u8 idx = g.top + i;
+        const LangEntry* e = &g.items[idx];
+        KrxWidget w;
+        u8* wp = (u8*)&w;
+        for (u32 k = 0; k < sizeof(w); k++) wp[k] = 0;
+        w.y = (i16)(LIST_Y + i * ROW_H);
+        w.h = ROW_H;
+        w.a = (idx == g.sel) ? 1u : 0u; /* ROW_SELECTED */
+        w.b = KRX_ICON_FONT;
+        w.p0 = e->label;
+        w.len0 = (u16)slen(e->label, 17);
+        if (idx == g.active_idx) {
+            w.p1 = (const u8*)"Active";
+            w.len1 = 6;
         }
+        krx_call(api, OP_UI_WIDGET, KRX_WIDGET_MENU_ITEM, (u32)&w, 0);
     }
-    const char* hint = (g.tab == 0) ? "[*] Fonts  [M] Apply" : "[*] Languages";
-    krx_draw_str_align(api, 64, 62, (const u8*)hint, (u8)slen((const u8*)hint, 24),
-                       KRX_FONT_TOMTHUMB, COLOR_FILL, KRX_ALIGN_CENTER);
+    if (g.count > VISIBLE_ROWS) {
+        krx_ui_draw_scrollbar(api, 125, LIST_Y, VISIBLE_ROWS * ROW_H, g.top, g.count, VISIBLE_ROWS);
+    }
 }
 
 __attribute__((section(".text.entry")))
 u32 krx_entry(u32 op, const KrxApiTable* api, void* param) {
     if (!api) return 0;
     if (op == KRX_OP_START) {
-        g.tab = 0;
-        scan_tab(api);
+        scan_languages(api);
         return 1;
     }
     if (op == KRX_OP_RENDER) {
@@ -262,29 +282,15 @@ u32 krx_entry(u32 op, const KrxApiTable* api, void* param) {
     }
     if (op == KRX_OP_EVENT && param) {
         const KrxEvent* ev = (const KrxEvent*)param;
+        if (ev->kind == KRX_EV_ENCODER) {
+            step_sel(((i32)ev->payload < 0) ? -1 : 1);
+            return 1;
+        }
         if (ev->kind == KRX_EV_KEY && ev->payload == 0u) {
             if (ev->key == KEY_EXIT) return 0;
-            if (ev->key == KEY_STAR || ev->key == KEY_4 || ev->key == KEY_6) {
-                g.tab ^= 1u;
-                scan_tab(api);
-                return 1;
-            }
-            if ((ev->key == KEY_UP || ev->key == KEY_2) && g.count > 0) {
-                g.sel = (g.sel == 0) ? (g.count - 1u) : (g.sel - 1u);
-                if (g.sel < g.top) g.top = g.sel;
-                if (g.sel >= g.top + VISIBLE_ROWS) g.top = g.sel - (VISIBLE_ROWS - 1u);
-                return 1;
-            }
-            if ((ev->key == KEY_DOWN || ev->key == KEY_8) && g.count > 0) {
-                g.sel = (g.sel + 1u >= g.count) ? 0u : (g.sel + 1u);
-                if (g.sel < g.top) g.top = g.sel;
-                if (g.sel >= g.top + VISIBLE_ROWS) g.top = g.sel - (VISIBLE_ROWS - 1u);
-                return 1;
-            }
-            if (ev->key == KEY_MENU || ev->key == KEY_5) {
-                apply_selection(api);
-                return 1;
-            }
+            if (ev->key == KEY_UP || ev->key == KEY_2) { step_sel(-1); return 1; }
+            if (ev->key == KEY_DOWN || ev->key == KEY_8) { step_sel(1); return 1; }
+            if (ev->key == KEY_MENU || ev->key == KEY_5) { apply_selection(api); return 1; }
         }
     }
     return 0;
