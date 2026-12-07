@@ -20,13 +20,12 @@ pub struct LauncherEntry {
     pub icon_slot: u8,
 }
 
-pub const MAX_LAUNCHER_ENTRIES: usize = 12;
+pub const MAX_LAUNCHER_ENTRIES: usize = 9;
 const MAX_CUSTOM_ICONS_16: usize = 6;
 
-static mut LAUNCHER_ENTRIES: [LauncherEntry; MAX_LAUNCHER_ENTRIES] = [LauncherEntry {
-    target: LauncherTarget::Shortcut(Shortcut::Flashlight),
-    icon_slot: 0xFF,
-}; MAX_LAUNCHER_ENTRIES];
+#[unsafe(link_section = ".uninit")]
+static mut LAUNCHER_ENTRIES: core::mem::MaybeUninit<[LauncherEntry; MAX_LAUNCHER_ENTRIES]> =
+    core::mem::MaybeUninit::uninit();
 
 /// Dedicated `.uninit` cache for installed packages' `16x16` `SECTION_ASSETS` icons (`256 B`),
 /// isolated from `TRANSIENT_ARENA` so dialogs, locales, and `.krx` execution never clobber Home artwork.
@@ -100,17 +99,24 @@ static BUILTIN_TAIL: [LauncherEntry; 1] = [LauncherEntry::builtin(LauncherTarget
 ))];
 
 pub fn load_entries<D: kernfs::BlockDevice>(
+    storage: Option<&mut kernfs::KernFS<'_, D>>,
+) -> &'static [LauncherEntry] {
+    load_entries_window(storage, 0)
+}
+
+pub fn load_entries_window<D: kernfs::BlockDevice>(
     mut _storage: Option<&mut kernfs::KernFS<'_, D>>,
+    window_offset: u16,
 ) -> &'static [LauncherEntry] {
     #[cfg(feature = "filesystem")]
     if let Some(s) = &mut _storage {
-        catalog::get_catalog().scan(*s);
+        catalog::get_catalog().scan_window(*s, window_offset);
     }
 
     unsafe {
-        let entries = &mut *core::ptr::addr_of_mut!(LAUNCHER_ENTRIES);
-        entries[0] = BUILTIN_HEAD[0];
-        entries[1] = BUILTIN_HEAD[1];
+        let entries = (*core::ptr::addr_of_mut!(LAUNCHER_ENTRIES)).as_mut_ptr() as *mut LauncherEntry;
+        entries.write(BUILTIN_HEAD[0]);
+        entries.add(1).write(BUILTIN_HEAD[1]);
         let mut count = 2usize;
         #[cfg(feature = "filesystem")]
         let icons_16_buf = &mut *core::ptr::addr_of_mut!(LAUNCHER_ICONS_16);
@@ -145,11 +151,11 @@ pub fn load_entries<D: kernfs::BlockDevice>(
                 icon_slot: loaded_slot,
             };
             if utils::format::ascii_eq_ignore_case(fname, "vfo.krx") {
-                entries[0] = entry;
+                entries.write(entry);
             } else if utils::format::ascii_eq_ignore_case(fname, "settings.krx") {
-                entries[1] = entry;
+                entries.add(1).write(entry);
             } else {
-                entries[count] = entry;
+                entries.add(count).write(entry);
                 count += 1;
             }
         }
@@ -157,10 +163,10 @@ pub fn load_entries<D: kernfs::BlockDevice>(
         let tail_len = BUILTIN_TAIL.len();
         core::ptr::copy_nonoverlapping(
             BUILTIN_TAIL.as_ptr(),
-            entries.as_mut_ptr().add(count),
+            entries.add(count),
             tail_len,
         );
-        core::slice::from_raw_parts(entries.as_ptr(), count + tail_len)
+        core::slice::from_raw_parts(entries, count + tail_len)
     }
 }
 
@@ -204,6 +210,7 @@ pub struct LauncherApp {
     selected_idx: u8,
     scroll_top: u8,
     menu_hold_ticks: u8,
+    window_offset: u16,
     items: &'static [LauncherEntry],
     scroller: gfx::views::KineticScroller,
     repeater: gfx::views::KeyRepeater,
@@ -213,6 +220,7 @@ impl LauncherApp {
     pub unsafe fn init_at(ptr: *mut Self) {
         unsafe {
             (*ptr).items = &BUILTIN_HEAD;
+            (*ptr).window_offset = 0;
             (*ptr).show_numbers = true;
             (*ptr).show_labels = true;
             (*ptr).scroller = gfx::views::KineticScroller::new(2);
@@ -225,10 +233,64 @@ impl LauncherApp {
         self.is_list_mode && self.scroller.is_animating()
     }
 
+    #[inline(always)]
+    fn total_len(&self) -> usize {
+        let user = catalog::get_catalog().total_user_apps as usize;
+        if user > 0 {
+            3 + user
+        } else {
+            self.items.len()
+        }
+    }
+
+    #[inline(never)]
+    fn entry_at(&self, idx: usize) -> Option<LauncherEntry> {
+        let total = self.total_len();
+        if idx >= total {
+            return None;
+        }
+        if idx < 2 {
+            return self.items.get(idx).copied();
+        }
+        if idx + 1 == total {
+            return Some(BUILTIN_TAIL[0]);
+        }
+        let u = idx - 2;
+        let off = self.window_offset as usize;
+        if u >= off {
+            self.items.get(2 + (u - off)).copied()
+        } else {
+            None
+        }
+    }
+
+    #[inline(never)]
+    fn ensure_window(&mut self) {
+        #[cfg(feature = "filesystem")]
+        {
+            let user = catalog::get_catalog().total_user_apps;
+            if user <= 6 {
+                return;
+            }
+            let first = if self.is_list_mode {
+                self.scroll_top as usize
+            } else {
+                Self::div6(self.selected_idx as usize) * 6
+            };
+            let want_off = (first.saturating_sub(2) as u16).min(user.saturating_sub(6));
+            if want_off != self.window_offset {
+                self.items = load_entries_window(Some(crate::services::storage_mut()), want_off);
+                self.window_offset = want_off;
+            }
+        }
+    }
+
     fn set_entries(&mut self, entries: &'static [LauncherEntry]) {
         self.items = entries;
-        if (self.selected_idx as usize) >= entries.len() {
-            self.selected_idx = entries.len().saturating_sub(1) as u8;
+        self.window_offset = catalog::get_catalog().window_offset;
+        let total = self.total_len();
+        if (self.selected_idx as usize) >= total {
+            self.selected_idx = total.saturating_sub(1) as u8;
         }
     }
 
@@ -274,7 +336,7 @@ impl LauncherApp {
     }
 
     fn step_by(&mut self, delta: i8, is_tick: bool, beep: bool) -> bool {
-        let len = self.items.len();
+        let len = self.total_len();
         if len == 0 || delta == 0 {
             return false;
         }
@@ -318,6 +380,7 @@ impl LauncherApp {
             self.repeater.pause(6);
         }
         self.adjust_scroll(animate);
+        self.ensure_window();
         if beep && cfg.audio.key_beep != 0 {
             crate::services::play_beep(crate::services::melody::BeepType::Scroll);
         }
@@ -330,6 +393,7 @@ impl LauncherApp {
         let _ = crate::master_config()
             .prop_set(::abi::prop::LAUNCHER_STYLE, u8::from(self.is_list_mode));
         self.adjust_scroll(false);
+        self.ensure_window();
         if crate::services::config().audio.key_beep != 0 {
             crate::services::play_beep(crate::services::melody::BeepType::Click);
         }
@@ -373,7 +437,7 @@ impl LauncherApp {
         if !self.show_numbers {
             return None;
         }
-        let total = self.items.len();
+        let total = self.total_len();
         let idx = if self.is_list_mode {
             (d - 1) as usize
         } else {
@@ -474,7 +538,7 @@ impl LauncherApp {
                         self.menu_hold_ticks = 0;
                         if self.is_pressed && is_direct {
                             self.is_pressed = false;
-                            if let Some(entry) = self.items.get(self.selected_idx as usize) {
+                            if let Some(entry) = self.entry_at(self.selected_idx as usize) {
                                 self.execute_target(entry.target);
                                 return EventResult::Consumed;
                             }
@@ -494,7 +558,7 @@ impl LauncherApp {
     #[inline(never)]
     fn render_grid(&self, canvas: &mut Canvas) {
         use gfx::fonts::tomthumb::FONT as TOMTHUMB;
-        let total = self.items.len();
+        let total = self.total_len();
         if total == 0 {
             return;
         }
@@ -519,7 +583,9 @@ impl LauncherApp {
             let tx = 2u8 + (col_idx as u8) * 42;
             let ty = base_ty + row_idx * row_stride;
             let is_sel = idx == self.selected_idx as usize;
-            let item = &self.items[idx];
+            let Some(item) = self.entry_at(idx) else {
+                continue;
+            };
 
             let fg = if is_sel {
                 draw_selection_capsule(
@@ -587,7 +653,7 @@ impl LauncherApp {
 
     #[inline(never)]
     fn render_list(&self, canvas: &mut Canvas) {
-        let total = self.items.len();
+        let total = self.total_len();
         if total == 0 {
             return;
         }
@@ -615,7 +681,9 @@ impl LauncherApp {
         };
 
         for i in start..end {
-            let item = &self.items[i];
+            let Some(item) = self.entry_at(i) else {
+                continue;
+            };
             let row_top = 9 + (i as i16 * 13) - scroll_y;
             if row_top <= -5 || row_top >= 64 {
                 continue;
@@ -673,7 +741,7 @@ impl LauncherApp {
     }
 
     fn selected_is_user_pkg(&self) -> Option<u8> {
-        match self.items.get(self.selected_idx as usize)?.target {
+        match self.entry_at(self.selected_idx as usize)?.target {
             LauncherTarget::Package(idx) => Some(idx),
             _ => None,
         }
@@ -681,7 +749,7 @@ impl LauncherApp {
 
     fn open_action_sheet(&mut self) {
         const TAG_LAUNCHER_SHEET: u8 = 0xE0;
-        let Some(entry) = self.items.get(self.selected_idx as usize) else {
+        let Some(entry) = self.entry_at(self.selected_idx as usize) else {
             return;
         };
         let opts = if self.selected_is_user_pkg().is_some() {
@@ -722,7 +790,7 @@ impl LauncherApp {
                 tag: TAG_LAUNCHER_SHEET,
                 index,
             } => {
-                let entry = self.items.get(self.selected_idx as usize).copied();
+                let entry = self.entry_at(self.selected_idx as usize);
                 let pkg_idx = self.selected_is_user_pkg();
                 match (index, entry, pkg_idx) {
                     (0, Some(e), _) => self.execute_target(e.target),
@@ -770,7 +838,7 @@ impl LauncherApp {
         sb_cfg.visible = true;
         sb_cfg.context = ::abi::StatusBarContext::IconicHome;
         sb_cfg.title = None;
-        let total = self.items.len();
+        let total = self.total_len();
         if !self.is_list_mode && total > 6 {
             let page = Self::div6(self.selected_idx as usize) as u8 + 1;
             let pages = Self::div6(total + 5) as u8;
