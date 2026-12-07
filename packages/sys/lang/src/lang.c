@@ -2,9 +2,10 @@
  *
  * Hooks into Settings -> Language via `settings.language`.
  * - Zero resident MCU Flash and zero SRAM overhead when closed.
- * - Zero-lag cached list of built-in English + all /user/lang/*.lng packs
- *   (built-in or custom), resolving `__LANG_ASCII__` display names (including
- *   BPE-compressed LNG1 packs) with capitalized filename fallback.
+ * - Non-blocking incremental scan on KRX_EV_TICK with a live progress bar
+ *   ("Loading languages...") so opening the picker never lags or freezes UI.
+ * - Resolves `__LANG_ASCII__` display names (e.g. "Italian (IT)", "Portuguese (PT)")
+ *   from both raw and FLAG_BPE compressed LNG1 packs, with clean fallback for custom packs.
  * - Writes /pref/system.cfg with hardware CRC-32 and reloads live (no reboot).
  */
 #include <krx.h>
@@ -43,6 +44,8 @@ typedef struct {
     u8 top;
     u8 active_idx;
     u8 cur_active;
+    u8 scan_done;
+    u16 scan_off;
     u8 cur_path[32];
     u8 scratch[128];
 } State;
@@ -77,6 +80,16 @@ static void build_lang_path(u8* dst, const u8* name, u32 nlen) {
     dst[11u + take] = 0;
 }
 
+/* Exact BPE-42 token map matching src/util/src/codec.rs::bpe_token_index. */
+static i32 bpe_token_index(u8 b) {
+    if (b >= 0x01u && b <= 0x09u) return (i32)(b - 0x01u);
+    if (b >= 0x0Bu && b <= 0x1Fu) return (i32)(9u + (b - 0x0Bu));
+    if (b == 0x7Fu) return 30;
+    if (b == 0xC0u || b == 0xC1u) return (i32)(31u + (b - 0xC0u));
+    if (b >= 0xF5u && b <= 0xFDu) return (i32)(33u + (b - 0xF5u));
+    return -1;
+}
+
 static u32 bpe_expand(const u8* dict, const u8* src, u32 n, u8* out, u32 cap) {
     u8 stk[16];
     u32 w = 0;
@@ -85,8 +98,9 @@ static u32 bpe_expand(const u8* dict, const u8* src, u32 n, u8* out, u32 cap) {
         stk[0] = src[i];
         while (sp > 0) {
             u8 c = stk[--sp];
-            if (c >= 0xD0u) {
-                u32 p = ((u32)(c - 0xD0u)) << 1;
+            i32 tidx = bpe_token_index(c);
+            if (tidx >= 0) {
+                u32 p = ((u32)tidx) << 1;
                 if (p + 1u < BPE_DICT_BYTES && sp + 2u <= 16u) {
                     stk[sp++] = dict[p + 1u];
                     stk[sp++] = dict[p];
@@ -142,12 +156,14 @@ static void set_title(const KrxApiTable* api) {
     krx_call(api, OP_UI_MODAL, SUB_UI_MODAL_SET_BAR, (u32)&sb, 0);
 }
 
-static void scan_languages(const KrxApiTable* api) {
+static void init_scan(const KrxApiTable* api) {
     g.count = 0;
     g.sel = 0;
     g.top = 0;
     g.active_idx = 0;
     g.cur_active = 0;
+    g.scan_done = 0;
+    g.scan_off = 0;
     g.cur_path[0] = 0;
 
     u8* cfg = g.scratch;
@@ -160,18 +176,28 @@ static void scan_languages(const KrxApiTable* api) {
     LangEntry* en = &g.items[g.count++];
     en->file[0] = 0;
     cpy(en->label, (const u8*)"English", 8);
+    set_title(api);
+}
 
-    u32 off = 0;
+/* Scan up to 2 directory entries per tick so the progress bar animates smoothly with 0 lag. */
+static void scan_step(const KrxApiTable* api) {
     KrxDirEntry de;
     u8 full[32];
     u8 hdr[16];
 
-    while (g.count < MAX_LANGS) {
+    for (u32 step = 0; step < 2u && !g.scan_done; step++) {
+        if (g.count >= MAX_LANGS) {
+            g.scan_done = 1;
+            break;
+        }
         KrxFsReq r;
-        r.path = (const u8*)"/user/lang"; r.buf = (u8*)&de; r.offset = off;
+        r.path = (const u8*)"/user/lang"; r.buf = (u8*)&de; r.offset = g.scan_off;
         r.len = 1; r.path_len = 10; r.extra = 0;
-        if (krx_call(api, OP_FS_READ, SUB_FS_READ_LIST_DIR, (u32)&r, 0) == 0) break;
-        off++;
+        if (krx_call(api, OP_FS_READ, SUB_FS_READ_LIST_DIR, (u32)&r, 0) == 0) {
+            g.scan_done = 1;
+            break;
+        }
+        g.scan_off++;
         if (de.is_dir) continue;
         u32 nlen = slen(de.name, 19);
         if (!is_lng(de.name, nlen)) continue;
@@ -202,8 +228,9 @@ static void scan_languages(const KrxApiTable* api) {
         }
         g.count++;
     }
-    if (g.sel >= VISIBLE_ROWS) g.top = g.sel - (VISIBLE_ROWS - 1u);
-    set_title(api);
+    if (g.scan_done && g.sel >= VISIBLE_ROWS) {
+        g.top = g.sel - (VISIBLE_ROWS - 1u);
+    }
 }
 
 static void step_sel(i8 dir) {
@@ -218,7 +245,7 @@ static void step_sel(i8 dir) {
 }
 
 static void apply_selection(const KrxApiTable* api) {
-    if (g.sel >= g.count) return;
+    if (!g.scan_done || g.sel >= g.count) return;
     u8* cfg = g.scratch;
     if (krx_fs_read(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN) < SYS_CFG_LEN) {
         krx_ui_show_toast(api, (const u8*)"Config error", 12, 1000);
@@ -237,15 +264,25 @@ static void apply_selection(const KrxApiTable* api) {
     cfg[OFF_CRC + 1] = (u8)(crc >> 8);
     cfg[OFF_CRC + 2] = (u8)(crc >> 16);
     cfg[OFF_CRC + 3] = (u8)(crc >> 24);
-    if (krx_fs_write(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN)) {
+    /* Op::FsWrite returns 0 (Status::Ok) on success. */
+    if (krx_fs_write(api, (const u8*)"/pref/system.cfg", 16, cfg, SYS_CFG_LEN) == 0u) {
         krx_call(api, OP_SYS_QUERY, SUB_SYS_QUERY_RELOAD, 0u, 0u);
         g.active_idx = g.sel;
         krx_ui_show_toast(api, g.items[g.sel].label, (u8)slen(g.items[g.sel].label, 17), 900);
+    } else {
+        krx_ui_show_toast(api, (const u8*)"Save failed", 11, 1000);
     }
 }
 
 static void render(const KrxApiTable* api) {
     krx_clear(api);
+    if (!g.scan_done) {
+        u8 pct = (u8)((g.scan_off * 8u) < 92u ? (10u + g.scan_off * 8u) : 92u);
+        krx_draw_str_align(api, 64, 28, (const u8*)"Loading languages...", 20,
+                           KRX_FONT_MUMATRIX, COLOR_FILL, KRX_ALIGN_CENTER);
+        krx_ui_draw_progress_bar(api, 24, 36, 80, 7, pct, 1);
+        return;
+    }
     for (u8 i = 0; i < VISIBLE_ROWS && (g.top + i) < g.count; i++) {
         u8 idx = g.top + i;
         const LangEntry* e = &g.items[idx];
@@ -273,7 +310,7 @@ __attribute__((section(".text.entry")))
 u32 krx_entry(u32 op, const KrxApiTable* api, void* param) {
     if (!api) return 0;
     if (op == KRX_OP_START) {
-        scan_languages(api);
+        init_scan(api);
         return 1;
     }
     if (op == KRX_OP_RENDER) {
@@ -282,12 +319,20 @@ u32 krx_entry(u32 op, const KrxApiTable* api, void* param) {
     }
     if (op == KRX_OP_EVENT && param) {
         const KrxEvent* ev = (const KrxEvent*)param;
+        if (ev->kind == KRX_EV_TICK) {
+            if (!g.scan_done) {
+                scan_step(api);
+                return 1;
+            }
+            return 0;
+        }
         if (ev->kind == KRX_EV_ENCODER) {
             step_sel(((i32)ev->payload < 0) ? -1 : 1);
             return 1;
         }
         if (ev->kind == KRX_EV_KEY && ev->payload == 0u) {
             if (ev->key == KEY_EXIT) return 0;
+            if (!g.scan_done) return 0;
             if (ev->key == KEY_UP || ev->key == KEY_2) { step_sel(-1); return 1; }
             if (ev->key == KEY_DOWN || ev->key == KEY_8) { step_sel(1); return 1; }
             if (ev->key == KEY_MENU || ev->key == KEY_5) { apply_selection(api); return 1; }
