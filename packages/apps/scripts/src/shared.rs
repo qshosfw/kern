@@ -27,8 +27,8 @@ pub const MODAL_EDIT_LINE: u8 = 72;
 pub const MODAL_NEW_NAME: u8 = 73;
 
 pub const MAX_SCRIPTS: usize = 8;
-pub const MAX_SRC: usize = 640;
-pub const MAX_CODE: usize = 448;
+pub const MAX_SRC: usize = 576;
+pub const MAX_CODE: usize = 384;
 pub const MAX_STRS: usize = 160;
 pub const MAX_VARS: usize = 20;
 pub const MAX_FUNCS: usize = 6;
@@ -121,6 +121,18 @@ pub const RES_FOR_LIM: u8 = 8;
 pub const RES_FOR_STEP: u8 = 9;
 
 pub const MAX_CF: usize = 6;
+pub const MAX_GFX_CMDS: usize = 16;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct GfxCmd {
+    pub op: u8,
+    pub col: u8,
+    pub x: i16,
+    pub y: i16,
+    pub p2: i16,
+    pub p3: i32,
+}
 pub const CF_IF: u8 = 1;
 pub const CF_ELSE: u8 = 2;
 pub const CF_WHILE: u8 = 3;
@@ -205,7 +217,7 @@ pub struct ScriptState {
     pub sel: u8,
     pub view: u8,
     pub scanned: u8,
-    pub m_down: u8,
+    pub gfx_cnt: u8,
     pub edit_line: u8,
     pub edit_lines_total: u8,
     pub perm_sel: u8,
@@ -251,10 +263,10 @@ pub struct ScriptState {
     pub ret_pcs: [u16; MAX_CALL_DEPTH],
     pub stack: [i32; MAX_STACK],
     pub con_lines: [[u8; CON_COLS]; MAX_CON_LINES],
-    pub err_buf: [u8; 28],
     pub path_buf: [u8; 40],
     pub scratch: [u8; 128],
     pub str_pool: [u8; MAX_STRS],
+    pub gfx_cmds: [GfxCmd; MAX_GFX_CMDS],
     pub code: [u8; MAX_CODE],
     pub src: [u8; MAX_SRC],
 }

@@ -125,31 +125,31 @@ fn exec_bi(api: &KrxApiTable, st: &mut ScriptState) {
             st.con_count = 0;
             st.gfx_mode = 0;
         }
-        BI_CLEAR => api.clear(),
-        BI_PIXEL | BI_RECT | BI_FILL | BI_LINE => {
-            const DRAW_OPS: [u8; 4] = [
-                sub::gfx_draw::FILL_RECT,
-                sub::gfx_draw::RECT,
-                sub::gfx_draw::FILL_RECT,
-                sub::gfx_draw::LINE,
-            ];
-            let s_op = unsafe { *DRAW_OPS.get_unchecked((bi - BI_PIXEL) as usize) };
-            let (p2, p3, c) = if bi == BI_PIXEL {
-                (1u16, 1u16, a2)
-            } else {
-                (a2 as u16, a3 as u16, a4)
-            };
-            let _ = api.call_op(
-                Op::GfxDraw,
-                (s_op as usize) | (((c & 1) as usize) << 8),
-                (a0 as u16 as usize) | ((a1 as u16 as usize) << 16),
-                (p2 as usize) | ((p3 as usize) << 16),
-            );
+        BI_CLEAR => {
+            st.gfx_cnt = 0;
         }
-        BI_TEXT => {
-            let mut tmp = [0u8; 12];
-            let slice = val_slice(api, &st.str_pool, a2, &mut tmp);
-            api.draw_text(a0 as i16, a1 as i16, slice, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        BI_PIXEL | BI_RECT | BI_FILL | BI_LINE | BI_TEXT => {
+            let idx = st.gfx_cnt as usize;
+            if idx < MAX_GFX_CMDS {
+                let (p2, p3, col) = if bi == BI_PIXEL {
+                    (1i16, 1i32, (a2 & 1) as u8)
+                } else if bi == BI_TEXT {
+                    (0i16, a2, COLOR_FILL)
+                } else {
+                    (a2 as i16, a3, (a4 & 1) as u8)
+                };
+                unsafe {
+                    *st.gfx_cmds.get_unchecked_mut(idx) = GfxCmd {
+                        op: bi,
+                        col,
+                        x: a0 as i16,
+                        y: a1 as i16,
+                        p2,
+                        p3,
+                    };
+                }
+                st.gfx_cnt = (idx + 1) as u8;
+            }
         }
         BI_KEY => {
             ret = st.last_key as i32;
@@ -206,12 +206,45 @@ fn exec_bi(api: &KrxApiTable, st: &mut ScriptState) {
     }
 }
 
-fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+#[inline(never)]
+fn replay_gfx(api: &KrxApiTable, st: &ScriptState) {
+    const DRAW_OPS: [u8; 4] = [
+        sub::gfx_draw::FILL_RECT,
+        sub::gfx_draw::RECT,
+        sub::gfx_draw::FILL_RECT,
+        sub::gfx_draw::LINE,
+    ];
+    let cnt = (st.gfx_cnt as usize).min(MAX_GFX_CMDS);
+    let mut i = 0usize;
+    while i < cnt {
+        let cmd = unsafe { *st.gfx_cmds.get_unchecked(i) };
+        if cmd.op == BI_TEXT {
+            let mut tmp = [0u8; 12];
+            let slice = val_slice(api, &st.str_pool, cmd.p3, &mut tmp);
+            api.draw_text(cmd.x, cmd.y, slice, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        } else if cmd.op >= BI_PIXEL && cmd.op <= BI_LINE {
+            let s_op = unsafe { *DRAW_OPS.get_unchecked((cmd.op - BI_PIXEL) as usize) };
+            let _ = api.call_op(
+                Op::GfxDraw,
+                (s_op as usize) | ((cmd.col as usize) << 8),
+                (cmd.x as u16 as usize) | ((cmd.y as u16 as usize) << 16),
+                (cmd.p2 as u16 as usize) | ((cmd.p3 as u16 as usize) << 16),
+            );
+        }
+        i += 1;
+    }
+}
+
+fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut ScriptState) };
-    exec_bi(api, st);
+    if cmd == 1 {
+        replay_gfx(api, st);
+    } else {
+        exec_bi(api, st);
+    }
     1
 }
 

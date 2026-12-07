@@ -5,20 +5,13 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB,
-    KrxApiTable, krx_entry, nth_packed_slice,
+    ALIGN_CENTER, ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB,
+    KRX_WIDGET_MENU_ITEM, KrxApiTable, KrxWidget, Op, icon, krx_entry, nth_packed_slice,
+    util::draw_key_badge,
 };
 use shared::*;
 
 const PERM_NAMES: &[u8] = b"Console\0Graphics\0Keypad\0Audio & Torch\0System & IPC\0";
-
-#[inline(never)]
-fn draw_footer(api: &KrxApiTable, left: &[u8], key: &[u8], right: &[u8]) {
-    api.fill_rect(0, 53, 128, 11, COLOR_CLEAR);
-    dither_rect(api, 0, 53, 128, 1, 8);
-    api.draw_text(3, 61, left, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
-    draw_key_badge_right(api, 125, 55, key, right);
-}
 
 #[inline(never)]
 fn draw_toggle_pill(api: &KrxApiTable, x: i16, y: i16, on: bool, fg: u8, bg: u8) {
@@ -36,47 +29,54 @@ fn draw_toggle_pill(api: &KrxApiTable, x: i16, y: i16, on: bool, fg: u8, bg: u8)
 fn render_list(api: &KrxApiTable, st: &ScriptState) {
     if st.count == 0 {
         api.draw_text(64, 28, b"No Scripts", FONT_MUMATRIX, COLOR_FILL, ALIGN_CENTER);
-        api.draw_text(64, 39, b"Press M to create", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
-        draw_footer(api, b"Lua Runtime", b"M", b"New");
+        api.draw_text(64, 39, b"Create a Lua script", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.fill_rect(0, 54, 128, 10, COLOR_CLEAR);
+        api.draw_line(0, 54, 127, 54, COLOR_FILL);
+        draw_key_badge_right(api, 126, 56, b"M", b"New");
         return;
     }
-    let has_sb = st.count > 3;
-    let row_w: u8 = if has_sb { 119 } else { 124 };
     let mut i = 0u8;
     while i < st.count {
-        let y = 10 + (i as i16) * 13 - st.cur_y;
-        if y + 12 > 8 && y < 53 {
-            let is_sel = i == st.sel;
-            if is_sel {
-                api.fill_rect(2, y - 1, row_w, 12, COLOR_FILL);
-                api.clear_corners(2, y - 1, row_w, 12);
-            }
-            let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
-            if is_sel {
-                api.fill_rect(6, y + 2, 1, 5, fg);
-                api.fill_rect(7, y + 3, 1, 3, fg);
-                api.fill_rect(8, y + 4, 1, 1, fg);
-            } else {
-                api.fill_rect(7, y + 4, 2, 2, fg);
-            }
+        let y = 10 + (i as i16) * 11 - st.cur_y;
+        if y >= 9 && y < 55 {
             let nm = unsafe { st.names.get_unchecked(i as usize) };
             let mut nlen = cstr_len(nm);
             if nlen > 4 && byte_at(nm, nlen - 4) == b'.' {
                 nlen -= 4;
             }
-            api.draw_text(13, y + 7, subslice(nm, 0, nlen.min(16)), FONT_TOMTHUMB, fg, ALIGN_LEFT);
             let pm = unsafe { *st.perms.get_unchecked(i as usize) };
-            if (pm & PERM_GFX) != 0 {
-                api.draw_text((row_w as i16) - 3, y + 7, b"GFX", FONT_TOMTHUMB, fg, ALIGN_RIGHT);
-            }
+            let tag: &[u8] = if (pm & PERM_GFX) != 0 { b"GFX" } else { b"CLI" };
+            let w = KrxWidget {
+                p0: nm.as_ptr(),
+                p1: tag.as_ptr(),
+                x: 2,
+                y,
+                len0: nlen.min(18) as u16,
+                len1: tag.len() as u16,
+                extra: 0,
+                w: 120,
+                h: 11,
+                a: if i == st.sel { 1 } else { 0 },
+                b: icon::FILE_LOG,
+                _pad: [0; 2],
+            };
+            let _ = api.call_op(
+                Op::UiWidget,
+                KRX_WIDGET_MENU_ITEM as usize,
+                (&w as *const KrxWidget) as usize,
+                0,
+            );
         }
         i += 1;
     }
-    api.fill_rect(0, 0, 128, 8, COLOR_CLEAR);
-    if has_sb {
-        api.draw_scrollbar(125, 9, 43, st.cur_y.max(0) as u16, (st.count as u16) * 13, 42);
+    api.fill_rect(0, 0, 128, 9, COLOR_CLEAR);
+    api.fill_rect(0, 54, 128, 10, COLOR_CLEAR);
+    if st.count > 4 {
+        api.draw_scrollbar(125, 10, 44, st.cur_y.max(0) as u16, (st.count as u16) * 11, 44);
     }
-    draw_footer(api, b"Hold M: Menu", b"M", b"Run");
+    api.draw_line(0, 54, 127, 54, COLOR_FILL);
+    draw_key_badge(api, 2, 56, b"*", b"Menu");
+    draw_key_badge_right(api, 126, 56, b"M", b"Run");
 }
 
 #[inline(never)]
@@ -96,7 +96,10 @@ fn render_perms(api: &KrxApiTable, st: &ScriptState) {
         draw_toggle_pill(api, 110, y, on, fg, bg);
         i += 1;
     }
-    draw_footer(api, b"Permissions", b"M", b"Toggle");
+    api.fill_rect(0, 54, 128, 10, COLOR_CLEAR);
+    api.draw_line(0, 54, 127, 54, COLOR_FILL);
+    draw_key_badge(api, 2, 56, b"EXIT", b"Back");
+    draw_key_badge_right(api, 126, 56, b"M", b"Toggle");
 }
 
 fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {

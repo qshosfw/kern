@@ -30,8 +30,8 @@ fn ease(cur: &mut i16, target: i16) -> bool {
 
 #[inline(never)]
 fn sync_scroll(api: &KrxApiTable, st: &mut ScriptState) {
-    let ideal = (st.sel as i16) * 13 + 6 - 21;
-    let max_s = ((st.count as i16) * 13 - 42).max(0);
+    let ideal = (st.sel as i16) * 11 + 5 - 22;
+    let max_s = ((st.count as i16) * 11 - 44).max(0);
     st.target_y = ideal.clamp(0, max_s);
     if api.prop_get(prop::UI_ANIMATIONS) == 0 {
         st.cur_y = st.target_y;
@@ -70,6 +70,7 @@ fn start_script(api: &KrxApiTable, st: &mut ScriptState) {
         core::ptr::write_volatile(&mut st.sp, 0);
         core::ptr::write_volatile(&mut st.wait_ms, 0);
         core::ptr::write_volatile(&mut st.gfx_mode, 0);
+        core::ptr::write_volatile(&mut st.gfx_cnt, 0);
         core::ptr::write_volatile(&mut st.con_count, 0);
         core::ptr::write_volatile(&mut st.code_len, 0);
         core::ptr::write_volatile(&mut st.str_len, 0);
@@ -199,26 +200,7 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
         return 0;
     }
     let k = ev.key;
-    if ev.payload == key::STATE_HELD {
-        if (k == key::MENU || k == key::KEY5) && st.view == VIEW_LIST && st.m_down != 0 {
-            st.m_down = 0;
-            let _ = run_pg(api, st, PAGE_SCAN, 3);
-            return 1;
-        }
-        return 0;
-    }
     if ev.payload == key::STATE_RELEASED {
-        if (k == key::MENU || k == key::KEY5) && st.m_down != 0 {
-            st.m_down = 0;
-            if st.view == VIEW_LIST {
-                if st.count == 0 {
-                    let _ = run_pg(api, st, PAGE_SCAN, 8);
-                } else {
-                    start_script(api, st);
-                }
-                return 1;
-            }
-        }
         if k == key::EXIT {
             if st.view != VIEW_LIST {
                 if st.view == VIEW_EDIT && st.src_dirty != 0 {
@@ -226,6 +208,7 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
                 }
                 st.vm_state = VM_IDLE;
                 st.gfx_mode = 0;
+                st.gfx_cnt = 0;
                 st.view = VIEW_LIST;
                 set_title(api, b"Scripts");
                 return 1;
@@ -256,9 +239,19 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
         step_nav(api, st, d);
         return 1;
     }
-    if st.view == VIEW_LIST && (k == key::MENU || k == key::KEY5) {
-        st.m_down = 1;
-        return 1;
+    if st.view == VIEW_LIST {
+        if k == key::STAR && st.count > 0 {
+            let _ = run_pg(api, st, PAGE_SCAN, 3);
+            return 1;
+        }
+        if k == key::MENU || k == key::KEY5 {
+            if st.count == 0 {
+                let _ = run_pg(api, st, PAGE_SCAN, 8);
+            } else {
+                start_script(api, st);
+            }
+            return 1;
+        }
     }
     if st.view == VIEW_EDIT {
         if k == key::MENU || k == key::KEY5 {
@@ -267,6 +260,13 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
         }
         if k == key::STAR {
             let _ = run_pg(api, st, PAGE_EDIT, 3);
+            return 1;
+        }
+        if k == key::KEY0 {
+            if st.src_dirty != 0 {
+                let _ = run_pg(api, st, PAGE_EDIT, 0);
+            }
+            start_script(api, st);
             return 1;
         }
     }
@@ -302,7 +302,9 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             }
         }
         KRX_OP_RENDER => {
-            if st.view != VIEW_RUN || st.gfx_mode == 0 {
+            if st.view == VIEW_RUN && st.gfx_mode != 0 {
+                let _ = run_pg(api, st, PAGE_BI, 1);
+            } else {
                 api.clear();
                 let pg = if st.view == VIEW_RUN || st.view == VIEW_EDIT {
                     PAGE_CON_UI

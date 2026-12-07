@@ -8,7 +8,7 @@ use core::mem::MaybeUninit;
 use kern_sdk::{KrxApiTable, KrxDirEntry, krx_entry};
 use shared::*;
 
-const DEMO_BOUNCE: &[u8] = b"--@perm 31\nlocal x=20\nlocal y=18\nlocal dx=3\nlocal dy=2\nfunction step(v,d,lo,hi)\n  v=v+d\n  if v<lo or v>hi then return -d end\n  return d\nend\nwhile true do\n  gfx.clear()\n  gfx.rect(0,9,128,55,1)\n  gfx.fill(x,y,8,8,1)\n  gfx.text(4,17,\"BOUNCE [E:STOP]\")\n  dx=step(x,dx,2,118)\n  dy=step(y,dy,20,54)\n  x=x+dx\n  y=y+dy\n  sys.wait(40)\nend\n";
+const DEMO_BOUNCE: &[u8] = b"--@perm 31\nlocal x=20\nlocal y=18\nlocal dx=3\nlocal dy=2\nfunction step(v,d,lo,hi)\n  v=v+d\n  if v<lo or v>hi then return -d end\n  return d\nend\nwhile true do\n  gfx.clear()\n  gfx.rect(0,9,128,55,1)\n  gfx.fill(x,y,8,8,1)\n  gfx.text(4,17,\"BOUNCE\")\n  dx=step(x,dx,2,118)\n  dy=step(y,dy,20,54)\n  x=x+dx\n  y=y+dy\n  sys.wait(40)\nend\n";
 
 const DEMO_SYSMON: &[u8] = b"--@perm 17\ncls()\nprint(\"System Monitor\")\nfor i = 1, 5 do\n  print(\"Batt:\", sys.batt(), \"%\", sys.mv(), \"mV\")\n  print(\"RSSI:\", rf.rssi(), \"dBm\")\n  sys.wait(500)\nend\nprint(\"Done\")\n";
 
