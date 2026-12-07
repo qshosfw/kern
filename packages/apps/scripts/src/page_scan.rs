@@ -8,9 +8,9 @@ use core::mem::MaybeUninit;
 use kern_sdk::{KrxApiTable, KrxDirEntry, krx_entry};
 use shared::*;
 
-const DEMO_BOUNCE: &[u8] = b"--@perm 31\nlocal x=20\nlocal y=18\nlocal dx=3\nlocal dy=2\nfunction step(v,d,lo,hi)\n  v=v+d\n  if v<lo or v>hi then return -d end\n  return d\nend\nwhile true do\n  gfx.clear()\n  gfx.rect(0,0,128,64,1)\n  gfx.fill(x,y,8,8,1)\n  gfx.text(4,10,\"LUA GFX [E:STOP]\")\n  dx=step(x,dx,2,118)\n  dy=step(y,dy,12,54)\n  x=x+dx\n  y=y+dy\n  sys.wait(40)\nend\n";
+const DEMO_BOUNCE: &[u8] = b"--@perm 31\nlocal x=20\nlocal y=18\nlocal dx=3\nlocal dy=2\nfunction step(v,d,lo,hi)\n  v=v+d\n  if v<lo or v>hi then return -d end\n  return d\nend\nwhile true do\n  gfx.clear()\n  gfx.rect(0,9,128,55,1)\n  gfx.fill(x,y,8,8,1)\n  gfx.text(4,17,\"BOUNCE [E:STOP]\")\n  dx=step(x,dx,2,118)\n  dy=step(y,dy,20,54)\n  x=x+dx\n  y=y+dy\n  sys.wait(40)\nend\n";
 
-const DEMO_SYSMON: &[u8] = b"--@perm 17\n-- Real Lua Console Demo\ncls()\nprint(\"== KERN LUA VM ==\")\nprint(\"Battery %:\", sys.batt())\nfor i = 1, 4 do\n  print(\"Pass\", i, \"tick\", sys.tick())\n  sys.wait(200)\nend\nprint(\"Done!\")\n";
+const DEMO_SYSMON: &[u8] = b"--@perm 17\ncls()\nprint(\"System Monitor\")\nfor i = 1, 5 do\n  print(\"Batt:\", sys.batt(), \"%\", sys.mv(), \"mV\")\n  print(\"RSSI:\", rf.rssi(), \"dBm\")\n  sys.wait(500)\nend\nprint(\"Done\")\n";
 
 #[inline(never)]
 fn parse_perm_hdr(buf: &[u8], len: usize) -> u8 {
@@ -50,6 +50,7 @@ fn scan_scripts(api: &KrxApiTable, st: &mut ScriptState) {
     let mut ent_u = MaybeUninit::<KrxDirEntry>::uninit();
     let ent = unsafe { ent_u.assume_init_mut() };
     let mut off = 0u32;
+    let mut has_lua = false;
     while (st.count as usize) < MAX_SCRIPTS
         && api.list_dir_page(b"/user/scripts", off, core::slice::from_mut(ent)) > 0
     {
@@ -69,6 +70,9 @@ fn scan_scripts(api: &KrxApiTable, st: &mut ScriptState) {
             len += 1;
         }
         let short = subslice(&ent.name, start, len);
+        if short.len() >= 4 && byte_at(short, short.len() - 3) == b'l' {
+            has_lua = true;
+        }
         let _ = copy_bytes(dst, 0, subslice(short, 0, short.len().min(19)));
         let plen = build_script_path(st, idx);
         let n = api.read_file(subslice(&st.path_buf, 0, plen), &mut st.scratch);
@@ -76,18 +80,20 @@ fn scan_scripts(api: &KrxApiTable, st: &mut ScriptState) {
         unsafe { *st.perms.get_unchecked_mut(idx) = pm };
         st.count += 1;
     }
-    if st.count == 0 {
+    if !has_lua {
         let _ = api.write_file(b"/user/scripts/bounce.lua", DEMO_BOUNCE);
         let _ = api.write_file(b"/user/scripts/sysmon.lua", DEMO_SYSMON);
-        let d0 = unsafe { st.names.get_unchecked_mut(0) };
-        fill_bytes(d0, 0);
-        let _ = copy_bytes(d0, 0, b"bounce.lua");
-        let d1 = unsafe { st.names.get_unchecked_mut(1) };
-        fill_bytes(d1, 0);
-        let _ = copy_bytes(d1, 0, b"sysmon.lua");
-        st.perms[0] = 31;
-        st.perms[1] = 17;
-        st.count = 2;
+        if st.count == 0 {
+            let d0 = unsafe { st.names.get_unchecked_mut(0) };
+            fill_bytes(d0, 0);
+            let _ = copy_bytes(d0, 0, b"bounce.lua");
+            let d1 = unsafe { st.names.get_unchecked_mut(1) };
+            fill_bytes(d1, 0);
+            let _ = copy_bytes(d1, 0, b"sysmon.lua");
+            st.perms[0] = 31;
+            st.perms[1] = 17;
+            st.count = 2;
+        }
     }
     if st.sel >= st.count {
         st.sel = st.count.saturating_sub(1);

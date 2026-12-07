@@ -39,6 +39,23 @@ fn sync_scroll(api: &KrxApiTable, st: &mut ScriptState) {
 }
 
 #[inline(never)]
+fn step_vm_loop(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
+    let mut guard = 64u8;
+    let mut dirty = 0u32;
+    while guard > 0 {
+        guard -= 1;
+        let r = run_pg(api, st, PAGE_VM, 0);
+        if r == 2 {
+            dirty = 1;
+            let _ = run_pg(api, st, PAGE_BI, 0);
+        } else {
+            return dirty | r;
+        }
+    }
+    1
+}
+
+#[inline(never)]
 fn start_script(api: &KrxApiTable, st: &mut ScriptState) {
     if run_pg(api, st, PAGE_SCAN, 1) == 0 {
         return;
@@ -72,7 +89,7 @@ fn start_script(api: &KrxApiTable, st: &mut ScriptState) {
     let nm = unsafe { st.names.get_unchecked(idx) };
     set_title(api, subslice(nm, 0, cstr_len(nm).min(15)));
     if st.vm_state == VM_RUNNING {
-        let _ = run_pg(api, st, PAGE_VM, 0);
+        let _ = step_vm_loop(api, st);
     }
 }
 
@@ -132,7 +149,7 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
                 return 0;
             }
             st.wait_ms = 0;
-            return run_pg(api, st, PAGE_VM, 0);
+            return step_vm_loop(api, st);
         }
         return 0;
     }

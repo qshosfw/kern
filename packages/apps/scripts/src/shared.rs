@@ -14,6 +14,7 @@ pub const PAGE_UI: u8 = 3;
 pub const PAGE_EDIT: u8 = 4;
 pub const PAGE_EXPR: u8 = 5;
 pub const PAGE_CON_UI: u8 = 6;
+pub const PAGE_BI: u8 = 7;
 
 pub const VIEW_LIST: u8 = 0;
 pub const VIEW_RUN: u8 = 1;
@@ -98,7 +99,10 @@ pub const BI_RAND: u8 = 15;
 pub const BI_PROP_SET: u8 = 16;
 pub const BI_LAUNCH: u8 = 17;
 pub const BI_HANDOFF: u8 = 18;
-pub const BI_FS_WRITE: u8 = 19;
+pub const BI_MV: u8 = 19;
+pub const BI_RSSI: u8 = 20;
+pub const BI_TUNE: u8 = 21;
+pub const BI_ABS: u8 = 22;
 
 // Compiler trampoline phases & resume actions (zero nested call_paged!)
 pub const CMP_DONE: u8 = 0;
@@ -234,6 +238,9 @@ pub struct ScriptState {
     pub cf_c: [u8; MAX_CF],
     pub wait_ms: u16,
     pub tick_ctr: u16,
+    pub bi_id: u8,
+    pub bi_argc: u8,
+    pub bi_args: [i32; 5],
     pub rng_state: u32,
     pub var_hashes: [u16; MAX_VARS],
     pub vars: [i32; MAX_VARS],

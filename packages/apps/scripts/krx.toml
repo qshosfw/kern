@@ -12,6 +12,7 @@ caps = [
     "KEYPAD",
     "AUDIO_OUTPUT",
     "PREFERENCES",
+    "RADIO_RX",
     "STORAGE_READ",
     "STORAGE_WRITE",
     "TASK_CONTROL",
@@ -25,6 +26,7 @@ blocks = [
     "page_edit.rs",
     "page_expr.rs",
     "page_con_ui.rs",
+    "page_bi.rs",
 ]
 
 [[action]]
