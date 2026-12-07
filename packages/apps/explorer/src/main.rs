@@ -169,8 +169,8 @@ fn handle_action_pick(api: &KrxApiTable, st: &mut State, pick: u8) {
         1 => {
             if is_app {
                 open_selected(api, st);
-            } else if !api.launch_pkg(b"/apps/hexview.krx") {
-                open_selected(api, st);
+            } else {
+                call_block(api, 3, CMD_OPEN_HEX, st as *const State);
             }
         }
         2 => {

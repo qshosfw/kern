@@ -228,6 +228,33 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 },
                 0,
             );
+            // If Explorer or a Lua script handed off [sz_le4, path...] (kind=4), open it directly!
+            let mut hbuf = [0u8; 40];
+            let hn = api.ipc_handoff_take(4, &mut hbuf);
+            if hn > 4 {
+                let sz = (byte_at(&hbuf, 0) as u32)
+                    | ((byte_at(&hbuf, 1) as u32) << 8)
+                    | ((byte_at(&hbuf, 2) as u32) << 16)
+                    | ((byte_at(&hbuf, 3) as u32) << 24);
+                let plen = copy_bytes(&mut st.cur_path, 0, subslice(&hbuf, 4, hn));
+                st.cur_path_len = plen as u8;
+                st.file_size = sz.max(1);
+                st.cursor = 0;
+                st.page_base = 0;
+                st.view = 1;
+                load_page(api, st, 0);
+                let path = subslice(&st.cur_path, 0, plen);
+                let mut s = 0usize;
+                let mut i = 0usize;
+                while i < path.len() {
+                    if byte_at(path, i) == b'/' {
+                        s = i + 1;
+                    }
+                    i += 1;
+                }
+                set_title(api, subslice(path, s, path.len()));
+                return 1;
+            }
             call_block(api, 0, CMD_SCAN_DIR, st as *const State);
             1
         }

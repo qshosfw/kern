@@ -23,6 +23,7 @@ pub const CMD_LOAD_DETAIL: u32 = 1;
 pub const CMD_OPEN_SHEET: u32 = 2;
 pub const CMD_COPY_USER: u32 = 3;
 pub const CMD_PROMPT_DEL: u32 = 4;
+pub const CMD_OPEN_HEX: u32 = 5;
 
 pub const ROOT_DIRS: &[u8] = b"apps\0user\0pref\0sys\0log\0ext\0";
 pub const ROOT_DIR_COUNT: u8 = 6;

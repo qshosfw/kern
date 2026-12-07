@@ -5,7 +5,7 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, krx_entry,
+    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, krx_entry,
     nth_packed_slice,
 };
 use shared::*;
@@ -37,7 +37,13 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         while bit < 8 {
             let bx = 4 + (bit as i16) * 15;
             let on = (b & (1u8 << (7 - bit))) != 0;
-            api.draw_capsule_button(bx, 24, 13, 13, if on { b"1" } else { b"0" }, on);
+            if on {
+                api.fill_rect(bx, 24, 13, 13, COLOR_FILL);
+                api.clear_corners(bx, 24, 13, 13);
+            } else {
+                api.draw_rect(bx, 24, 13, 13, COLOR_FILL);
+            }
+            txt(api, bx + 5, 33, if on { b"1" } else { b"0" }, if on { COLOR_CLEAR } else { COLOR_FILL }, ALIGN_LEFT);
             bit += 1;
         }
         txt(api, 4, 46, b"b7 b6 b5 b4 b3 b2 b1 b0", COLOR_FILL, ALIGN_LEFT);
@@ -81,12 +87,35 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 if cols == 4 {
                     let ch = if (0x20..=0x7E).contains(&b) { b } else { b'.' };
                     set_byte(&mut line, 0, ch);
-                    txt(api, 90 + (c as i16) * 7, y, subslice(&line, 0, 1), COLOR_FILL, ALIGN_LEFT);
+                    let ax = 88 + (c as i16) * 7;
+                    if is_sel {
+                        api.fill_rect(ax - 1, y - 5, 6, 6, COLOR_FILL);
+                    }
+                    txt(
+                        api,
+                        ax,
+                        y,
+                        subslice(&line, 0, 1),
+                        if is_sel { COLOR_CLEAR } else { COLOR_FILL },
+                        ALIGN_LEFT,
+                    );
                 }
                 c += 1;
             }
             r += 1;
         }
+    }
+
+    if st.file_size > 24 && st.mode != 2 {
+        let sb_h: u32 = if st.inspector != 0 { 30 } else { 36 };
+        let ty = api.call_op(
+            Op::SysDiv,
+            (st.cursor.min(st.file_size) * sb_h) as usize,
+            st.file_size.max(1) as usize,
+            0,
+        ) as i16;
+        api.draw_line(126, 9, 126, 9 + sb_h as i16 + 5, COLOR_FILL);
+        api.fill_rect(125, 9 + ty, 3, 6, COLOR_FILL);
     }
 
     if st.inspector != 0 {
@@ -101,15 +130,24 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         let p = push_u16_dec(&mut line, p, u16v, 1);
         txt(api, 2, 55, subslice(&line, 0, p), COLOR_FILL, ALIGN_LEFT);
 
+        let mut p = copy_bytes(&mut line, 0, b"u32:");
+        let mut k = 4usize;
+        while k > 0 {
+            k -= 1;
+            p = push_hex8(&mut line, p, byte_at(&st.page, i + k));
+        }
+        txt(api, 2, 62, subslice(&line, 0, p), COLOR_FILL, ALIGN_LEFT);
+
         let p = copy_bytes(&mut line, 0, b"0x");
         let p = push_hex16(&mut line, p, st.cursor as u16);
         let p = copy_bytes(&mut line, p, b"/");
         let p = push_hex16(&mut line, p, st.file_size as u16);
         txt(api, 126, 62, subslice(&line, 0, p), COLOR_FILL, ALIGN_RIGHT);
     } else {
-        let next_mode = nth_packed_slice(b"Dense\0Bits\0Split\0", st.mode.min(2));
-        draw_key_badge(api, 2, 56, b"*", next_mode);
-        draw_key_badge_right(api, 126, 56, b"M", b"Inspect");
+        api.draw_line(0, 53, 127, 53, COLOR_FILL);
+        let next_mode = nth_packed_slice(b"*:Dense\0*:Bits\0*:Split\0", st.mode.min(2));
+        txt(api, 3, 61, next_mode, COLOR_FILL, ALIGN_LEFT);
+        txt(api, 125, 61, b"M:Inspect", COLOR_FILL, ALIGN_RIGHT);
     }
     api.fill_rect(0, 0, 128, 7, COLOR_CLEAR);
     1

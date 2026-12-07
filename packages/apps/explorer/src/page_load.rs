@@ -29,6 +29,19 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     st.preview_len = 0;
     if st.is_dir_sel == 0 {
         let path = subslice(&st.cur_path, 0, end);
+        if _cmd == CMD_OPEN_HEX {
+            let sz = st.detail_size;
+            set_byte(&mut st.sheet_buf, 0, (sz & 0xFF) as u8);
+            set_byte(&mut st.sheet_buf, 1, ((sz >> 8) & 0xFF) as u8);
+            set_byte(&mut st.sheet_buf, 2, ((sz >> 16) & 0xFF) as u8);
+            set_byte(&mut st.sheet_buf, 3, ((sz >> 24) & 0xFF) as u8);
+            let hend = copy_bytes(&mut st.sheet_buf, 4, path);
+            let _ = api.ipc_handoff_put(4, subslice(&st.sheet_buf, 0, hend));
+            if !api.launch_pkg(b"/apps/hexview.krx") {
+                api.show_toast(b"HexView not installed", 1100);
+            }
+            return 1;
+        }
         // Image viewing intent: open supported image/splash formats directly in Gallery
         if _cmd == CMD_LOAD_DETAIL
             && st.preview_off == 0
