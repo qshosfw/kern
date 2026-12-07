@@ -211,6 +211,7 @@ pub struct LauncherApp {
     scroll_top: u8,
     menu_hold_ticks: u8,
     window_offset: u16,
+    pending_window: u16,
     items: &'static [LauncherEntry],
     scroller: gfx::views::KineticScroller,
     repeater: gfx::views::KeyRepeater,
@@ -221,6 +222,7 @@ impl LauncherApp {
         unsafe {
             (*ptr).items = &BUILTIN_HEAD;
             (*ptr).window_offset = 0;
+            (*ptr).pending_window = u16::MAX;
             (*ptr).show_numbers = true;
             (*ptr).show_labels = true;
             (*ptr).scroller = gfx::views::KineticScroller::new(2);
@@ -230,7 +232,7 @@ impl LauncherApp {
 
     #[inline(always)]
     pub fn is_animating(&self) -> bool {
-        self.is_list_mode && self.scroller.is_animating()
+        self.pending_window != u16::MAX || (self.is_list_mode && self.scroller.is_animating())
     }
 
     #[inline(always)]
@@ -279,10 +281,25 @@ impl LauncherApp {
             };
             let want_off = (first.saturating_sub(2) as u16).min(user.saturating_sub(6));
             if want_off != self.window_offset {
-                self.items = load_entries_window(Some(crate::services::storage_mut()), want_off);
-                self.window_offset = want_off;
+                // Defer Flash I/O to the next tick so key-beep & frame render never stall!
+                self.pending_window = want_off;
             }
         }
+    }
+
+    #[inline(never)]
+    fn flush_pending_window(&mut self) -> bool {
+        #[cfg(feature = "filesystem")]
+        if self.pending_window != u16::MAX {
+            let want = self.pending_window;
+            self.pending_window = u16::MAX;
+            if want != self.window_offset {
+                self.items = load_entries_window(Some(crate::services::storage_mut()), want);
+                self.window_offset = want;
+                return true;
+            }
+        }
+        false
     }
 
     fn set_entries(&mut self, entries: &'static [LauncherEntry]) {
@@ -456,6 +473,9 @@ impl LauncherApp {
         match *event {
             Event::Tick => {
                 self.tick_counter = self.tick_counter.wrapping_add(1);
+                if self.flush_pending_window() {
+                    return EventResult::Consumed;
+                }
                 if self.is_pressed && self.menu_hold_ticks > 0 {
                     self.menu_hold_ticks = self.menu_hold_ticks.saturating_add(1);
                     if self.menu_hold_ticks >= 12 {

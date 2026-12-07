@@ -27,8 +27,8 @@ pub const MODAL_EDIT_LINE: u8 = 72;
 pub const MODAL_NEW_NAME: u8 = 73;
 
 pub const MAX_SCRIPTS: usize = 8;
-pub const MAX_SRC: usize = 576;
-pub const MAX_CODE: usize = 384;
+pub const MAX_SRC: usize = 512;
+pub const MAX_CODE: usize = 352;
 pub const MAX_STRS: usize = 160;
 pub const MAX_VARS: usize = 20;
 pub const MAX_FUNCS: usize = 6;
@@ -250,6 +250,8 @@ pub struct ScriptState {
     pub cf_c: [u8; MAX_CF],
     pub wait_ms: u16,
     pub tick_ctr: u16,
+    pub held_dir: i8,
+    pub repeat_ms: u8,
     pub bi_id: u8,
     pub bi_argc: u8,
     pub bi_args: [i32; 5],

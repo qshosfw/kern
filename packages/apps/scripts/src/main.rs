@@ -133,6 +133,16 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
     if ev.kind == KRX_EV_TICK {
         st.tick_ctr = st.tick_ctr.wrapping_add(1);
         let dt = (ev.payload as u16).max(16);
+        if st.held_dir != 0 && st.view != VIEW_RUN {
+            let dt8 = (dt as u8).min(60);
+            if st.repeat_ms > dt8 {
+                st.repeat_ms -= dt8;
+            } else {
+                step_nav(api, st, st.held_dir);
+                st.repeat_ms = if api.prop_get(prop::FAST_SCROLL) != 0 { 45 } else { 95 };
+                return 1;
+            }
+        }
         if st.view == VIEW_LIST {
             if st.scanned < 2 {
                 st.scanned += 1;
@@ -201,6 +211,7 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
     }
     let k = ev.key;
     if ev.payload == key::STATE_RELEASED {
+        st.held_dir = 0;
         if k == key::EXIT {
             if st.view != VIEW_LIST {
                 if st.view == VIEW_EDIT && st.src_dirty != 0 {
@@ -236,6 +247,8 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
         _ => 0,
     };
     if d != 0 {
+        st.held_dir = d;
+        st.repeat_ms = 230;
         step_nav(api, st, d);
         return 1;
     }

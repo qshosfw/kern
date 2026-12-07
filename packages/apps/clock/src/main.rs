@@ -34,16 +34,14 @@ fn ease(cur: &mut i16, target: i16) -> bool {
 #[inline(never)]
 fn sync_status_bar(api: &KrxApiTable, st: &State) {
     if st.tab == TAB_CAL {
-        let mut buf = [0u8; 20];
-        let p = copy_bytes(&mut buf, 0, b"< ");
+        let mut buf = [0u8; 16];
         let p = copy_bytes(
             &mut buf,
-            p,
+            0,
             nth_packed_slice(MONTHS, st.cal_mon.saturating_sub(1).min(11)),
         );
         set_byte(&mut buf, p, b' ');
         let p = push_u16_dec(&mut buf, p + 1, st.cal_year, 4);
-        let p = copy_bytes(&mut buf, p, b" >");
         set_title(api, subslice(&buf, 0, p));
     } else if st.tab == TAB_CLOCK && st.edit_mode != 0 {
         set_title(api, b"Set Clock");
@@ -123,7 +121,7 @@ fn switch_tab(api: &KrxApiTable, st: &mut State, next: u8, dir: i16) {
         st.dot_x = st.dot_tx;
         st.slide_x = 0;
     } else {
-        st.slide_x = if dir < 0 { -20 } else { 20 };
+        st.slide_x = if dir < 0 { -40 } else { 40 };
     }
     sync_status_bar(api, st);
 }
@@ -131,13 +129,13 @@ fn switch_tab(api: &KrxApiTable, st: &mut State, next: u8, dir: i16) {
 fn nav_delta(api: &KrxApiTable, k: u8) -> i32 {
     let flip = api.prop_get(prop::NAV_LAYOUT) != 0;
     if k == key::UP {
-        if flip { -1 } else { 1 }
-    } else if k == key::DOWN {
         if flip { 1 } else { -1 }
-    } else if k == key::KEY2 || k == key::KEY6 {
-        1
-    } else if k == key::KEY8 || k == key::KEY4 {
+    } else if k == key::DOWN {
+        if flip { -1 } else { 1 }
+    } else if k == key::KEY2 || k == key::KEY4 {
         -1
+    } else if k == key::KEY8 || k == key::KEY6 {
+        1
     } else {
         0
     }
@@ -169,21 +167,34 @@ fn step_value(api: &KrxApiTable, st: &mut State, d: i32) -> bool {
         st.tm_done = 0;
         true
     } else if st.tab == TAB_CAL {
-        let mut m = st.cal_mon as i32 + d;
-        let mut y = st.cal_year as i32;
-        if m < 1 {
-            m = 12;
-            y = (y - 1).max(2000);
-        } else if m > 12 {
-            m = 1;
-            y = (y + 1).min(2099);
+        let mut day = st.cal_day as i32 + d;
+        let dim = days_in_mon(api, st.cal_year, st.cal_mon) as i32;
+        if day < 1 {
+            if st.cal_mon <= 1 {
+                st.cal_mon = 12;
+                st.cal_year = st.cal_year.saturating_sub(1).max(2000);
+            } else {
+                st.cal_mon -= 1;
+            }
+            day = days_in_mon(api, st.cal_year, st.cal_mon) as i32;
+            if api.prop_get(prop::UI_ANIMATIONS) != 0 {
+                st.slide_x = -24;
+            }
+            sync_status_bar(api, st);
+        } else if day > dim {
+            if st.cal_mon >= 12 {
+                st.cal_mon = 1;
+                st.cal_year = (st.cal_year + 1).min(2099);
+            } else {
+                st.cal_mon += 1;
+            }
+            day = 1;
+            if api.prop_get(prop::UI_ANIMATIONS) != 0 {
+                st.slide_x = 24;
+            }
+            sync_status_bar(api, st);
         }
-        st.cal_mon = m as u8;
-        st.cal_year = y as u16;
-        if api.prop_get(prop::UI_ANIMATIONS) != 0 {
-            st.slide_x = if d < 0 { -16 } else { 16 };
-        }
-        sync_status_bar(api, st);
+        st.cal_day = day as u8;
         true
     } else {
         false
@@ -216,9 +227,19 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 }
             }
 
+            if st.sec_anim < 0 {
+                st.sec_anim += 1;
+                redraw = true;
+            }
+
             if st.edit_mode == 0 {
                 let old_ms = st.cur_ms;
+                let old_sec = st.cur_sec;
                 update_wall_clock(api, st, now_ms);
+                if st.cur_sec != old_sec && api.prop_get(prop::UI_ANIMATIONS) != 0 {
+                    st.sec_anim = -4;
+                    redraw = true;
+                }
                 if st.tab == TAB_CLOCK && (st.cur_ms >> 4) != (old_ms >> 4) {
                     redraw = true;
                 }
@@ -341,6 +362,7 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 if st.tab == TAB_CAL {
                     st.cal_year = st.cur_year;
                     st.cal_mon = st.cur_mon;
+                    st.cal_day = st.cur_day;
                     sync_status_bar(api, st);
                     return 1;
                 }
@@ -407,6 +429,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             update_wall_clock(api, st, now_ms);
             st.cal_year = st.cur_year;
             st.cal_mon = st.cur_mon;
+            st.cal_day = st.cur_day;
             sync_status_bar(api, st);
             1
         }

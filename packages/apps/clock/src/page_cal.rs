@@ -38,10 +38,13 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     while day <= dim && row < 6 {
         let cx = 10 + sx + (cell as i16) * 18;
         let y = 23 + row * 6;
-        let today = is_cur_mon && day == st.cur_day;
-        if today {
+        let is_sel = day == st.cal_day;
+        let is_today = is_cur_mon && day == st.cur_day;
+        if is_sel {
             api.fill_rect(cx - 5, y - 5, 11, 6, COLOR_FILL);
             api.clear_corners(cx - 5, y - 5, 11, 6);
+        } else if is_today {
+            api.draw_rect(cx - 5, y - 5, 11, 6, COLOR_FILL);
         }
         let mut db = [0u8; 2];
         let dn = if day >= 10 {
@@ -55,7 +58,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             y,
             subslice(&db, 0, dn),
             FONT_TOMTHUMB,
-            if today { COLOR_CLEAR } else { COLOR_FILL },
+            if is_sel { COLOR_CLEAR } else { COLOR_FILL },
             ALIGN_CENTER,
         );
         day += 1;

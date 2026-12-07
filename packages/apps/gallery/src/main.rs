@@ -98,6 +98,16 @@ fn on_event(api: &KrxApiTable, st: &mut GalleryState, ev: &KrxEvent) -> u32 {
         let mut dirty = false;
         let dt = (ev.payload as u16).max(16);
 
+        if st.held_key != 0 {
+            if st.repeat_ms > dt {
+                st.repeat_ms -= dt;
+            } else {
+                step_sel(api, st, st.held_key as i8);
+                dirty = true;
+                st.repeat_ms = if api.prop_get(prop::FAST_SCROLL) != 0 { 45 } else { 95 };
+            }
+        }
+
         // Defer initial scan by 1 tick so open key-beep finishes cleanly with zero lag!
         if st.view == VIEW_GRID {
             if st.scanned < 2 {
@@ -233,11 +243,8 @@ fn on_event(api: &KrxApiTable, st: &mut GalleryState, ev: &KrxEvent) -> u32 {
         let flip = api.prop_get(prop::NAV_LAYOUT) != 0;
         let d = nav_delta(k, flip, st.layout_mode, st.view == VIEW_GRID);
         if d != 0 {
-            st.held_key = k.wrapping_add(1);
-            st.repeat_ms = 220;
-            if st.view == VIEW_IMAGE {
-                wake_hud(api, st);
-            }
+            st.held_key = d as u8;
+            st.repeat_ms = 240;
             step_sel(api, st, d);
             return 1;
         }

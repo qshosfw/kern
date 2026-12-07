@@ -1,4 +1,4 @@
-//! Shared zero-heap state, 13x21 big-digit renderer & Gregorian helpers for `clock.krx` (`P1 v2`).
+//! Shared state, 10x16 geometric sans-serif big-digit font & Gregorian helpers for `clock.krx`.
 #![allow(dead_code, unused_imports)]
 
 pub use kern_sdk::util::{
@@ -16,19 +16,41 @@ pub const TAB_TITLES: &[u8] = b"Clock\0Stopwatch\0Timer\0Calendar\0";
 pub const WEEKDAYS: &[u8] = b"Sun\0Mon\0Tue\0Wed\0Thu\0Fri\0Sat\0";
 pub const MONTHS: &[u8] = b"Jan\0Feb\0Mar\0Apr\0May\0Jun\0Jul\0Aug\0Sep\0Oct\0Nov\0Dec\0";
 
-/// 7-segment bitmask for digits 0..=9 (`a=0, b=1, c=2, d=3, e=4, f=5, g=6`).
-const SEG7: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
+/// Crisp 8x15 geometric rounded sans-serif digits `0..=9` (MSB = leftmost pixel, 8 bits/row).
+#[rustfmt::skip]
+const BIG_DIGITS: [[u8; 15]; 10] = [
+    // 0
+    [0x3C, 0x7E, 0xE7, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xC3, 0xE7, 0x7E, 0x3C],
+    // 1
+    [0x18, 0x38, 0x78, 0xF8, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x7E],
+    // 2
+    [0x3C, 0x7E, 0xE7, 0xC3, 0x03, 0x07, 0x0E, 0x1C, 0x38, 0x70, 0xE0, 0xC0, 0xC0, 0xFF, 0xFF],
+    // 3
+    [0x3C, 0x7E, 0xE7, 0xC3, 0x03, 0x07, 0x3E, 0x3E, 0x07, 0x03, 0x03, 0xC3, 0xE7, 0x7E, 0x3C],
+    // 4
+    [0x0E, 0x1E, 0x1E, 0x3E, 0x76, 0x66, 0xE6, 0xC6, 0xFF, 0xFF, 0x06, 0x06, 0x06, 0x06, 0x06],
+    // 5
+    [0xFF, 0xFF, 0xC0, 0xC0, 0xC0, 0xFC, 0xFE, 0x07, 0x03, 0x03, 0x03, 0xC3, 0xE7, 0x7E, 0x3C],
+    // 6
+    [0x3C, 0x7E, 0xE7, 0xC0, 0xC0, 0xFC, 0xFE, 0xE7, 0xC3, 0xC3, 0xC3, 0xC3, 0xE7, 0x7E, 0x3C],
+    // 7
+    [0xFF, 0xFF, 0x03, 0x07, 0x0E, 0x0E, 0x1C, 0x1C, 0x38, 0x38, 0x30, 0x30, 0x30, 0x30, 0x30],
+    // 8
+    [0x3C, 0x7E, 0xE7, 0xC3, 0xC3, 0xE7, 0x7E, 0x7E, 0xE7, 0xC3, 0xC3, 0xC3, 0xE7, 0x7E, 0x3C],
+    // 9
+    [0x3C, 0x7E, 0xE7, 0xC3, 0xC3, 0xC3, 0xE7, 0x7F, 0x3F, 0x03, 0x03, 0xC3, 0xE7, 0x7E, 0x3C],
+];
 
 #[repr(C, align(4))]
 pub struct State {
-    // Wall-clock anchor (synced from kernel RTC_GET or manual Set Time)
+    // Wall-clock anchor
     pub base_ticks_ms: u32,
     pub base_day_secs: u32,
     pub base_year: u16,
     pub base_mon: u8,
     pub base_day: u8,
 
-    // Live computed wall-clock (updated every tick)
+    // Live computed wall-clock
     pub cur_year: u16,
     pub cur_mon: u8,
     pub cur_day: u8,
@@ -55,15 +77,16 @@ pub struct State {
     pub tm_last_ms: u32,
     pub tm_done: u8,
 
-    // Calendar browser
+    // Calendar browser (interactive day cursor!)
     pub cal_mon: u8,
+    pub cal_day: u8,
     pub cal_year: u16,
 
-    // Tabs, key-repeat & kinetic UI animation
+    // Tabs, key-repeat & kinetic UI animations
     pub tab: u8,
     pub held_key: u8,
     pub repeat_steps: u8,
-    pub _pad: u8,
+    pub sec_anim: i8,
     pub repeat_ms: u16,
     pub dot_x: i16,
     pub dot_tx: i16,
@@ -123,50 +146,44 @@ pub fn push_2d(api: &KrxApiTable, dst: &mut [u8], off: usize, v: u8) -> usize {
     off + 2
 }
 
-/// Draws a crisp 13x21 px DeltaFW / VFO-style rounded 7-segment digit (`0..=9`).
+/// Draws a crisp 8x15 geometric sans-serif bitmap digit using horizontal span blits.
 #[inline(never)]
 pub fn draw_big_digit(api: &KrxApiTable, x: i16, y: i16, d: u8) {
-    let m = byte_at(&SEG7, (d as usize).min(9));
-    // Horizontal bars (a=top, g=mid, d=bot): 9x3 centered with 2px side inset
-    if (m & 0x01) != 0 {
-        api.fill_rect(x + 2, y, 9, 3, COLOR_FILL);
-    }
-    if (m & 0x40) != 0 {
-        api.fill_rect(x + 2, y + 9, 9, 3, COLOR_FILL);
-    }
-    if (m & 0x08) != 0 {
-        api.fill_rect(x + 2, y + 18, 9, 3, COLOR_FILL);
-    }
-    // Vertical bars (f=top-L, b=top-R, e=bot-L, c=bot-R): 3x8
-    if (m & 0x20) != 0 {
-        api.fill_rect(x, y + 2, 3, 8, COLOR_FILL);
-    }
-    if (m & 0x02) != 0 {
-        api.fill_rect(x + 10, y + 2, 3, 8, COLOR_FILL);
-    }
-    if (m & 0x10) != 0 {
-        api.fill_rect(x, y + 11, 3, 8, COLOR_FILL);
-    }
-    if (m & 0x04) != 0 {
-        api.fill_rect(x + 10, y + 11, 3, 8, COLOR_FILL);
+    let glyph = unsafe { BIG_DIGITS.get_unchecked((d as usize).min(9)) };
+    let mut r = 0usize;
+    while r < 15 {
+        let bits = unsafe { *glyph.get_unchecked(r) };
+        let mut c = 0u8;
+        while c < 8 {
+            if (bits & (0x80u8 >> c)) != 0 {
+                let start = c;
+                while c < 8 && (bits & (0x80u8 >> c)) != 0 {
+                    c += 1;
+                }
+                api.fill_rect(x + start as i16, y + r as i16, c - start, 1, COLOR_FILL);
+            } else {
+                c += 1;
+            }
+        }
+        r += 1;
     }
 }
 
-/// Draws a 2-digit big pair (`00..=99`, total width `29 px`: 13 + 3 + 13).
+/// Draws a 2-digit big pair (`00..=99`, width `18 px`: 8 + 2 + 8).
 #[inline(never)]
 pub fn draw_big_pair(api: &KrxApiTable, x: i16, y: i16, v: u8) {
     let tens = udiv(api, v as u32, 10) as u8;
     let ones = v - tens * 10;
     draw_big_digit(api, x, y, tens);
-    draw_big_digit(api, x + 16, y, ones);
+    draw_big_digit(api, x + 10, y, ones);
 }
 
-/// Draws a pulsing 3x21 big colon between two big digit pairs.
+/// Draws a crisp 2x16 pulsing colon between two big digit pairs.
 #[inline(never)]
 pub fn draw_big_colon(api: &KrxApiTable, x: i16, y: i16, on: bool) {
     if on {
-        api.fill_rect(x, y + 5, 3, 3, COLOR_FILL);
-        api.fill_rect(x, y + 13, 3, 3, COLOR_FILL);
+        api.fill_rect(x, y + 4, 2, 2, COLOR_FILL);
+        api.fill_rect(x, y + 10, 2, 2, COLOR_FILL);
     }
 }
 

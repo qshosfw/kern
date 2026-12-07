@@ -50,19 +50,19 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let mins = udiv(api, total_s, 60).min(99) as u8;
     let secs = (total_s - (mins as u32) * 60) as u8;
 
-    draw_big_pair(api, 10 + sx, 12, mins);
-    draw_big_colon(api, 43 + sx, 12, st.sw_running == 0 || cs < 60);
-    draw_big_pair(api, 50 + sx, 12, secs);
+    draw_big_pair(api, 18 + sx, 14, mins);
+    draw_big_colon(api, 43 + sx, 14, st.sw_running == 0 || cs < 60);
+    draw_big_pair(api, 48 + sx, 14, secs);
 
     let tag: &[u8] = if st.sw_running != 0 { b"RUN" } else { b"HOLD" };
     let tw = api.measure_text(tag, FONT_TOMTHUMB) + 4;
-    api.fill_rect(86 + sx, 12, tw as u8, 7, COLOR_FILL);
-    api.clear_corners(86 + sx, 12, tw as u8, 7);
-    api.draw_text(88 + sx, 17, tag, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+    api.fill_rect(78 + sx, 14, tw as u8, 7, COLOR_FILL);
+    api.clear_corners(78 + sx, 14, tw as u8, 7);
+    api.draw_text(80 + sx, 19, tag, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
 
     set_byte(&mut buf, 0, b'.');
     let p = push_2d(api, &mut buf, 1, cs);
-    api.draw_text(86 + sx, 32, subslice(&buf, 0, p), FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
+    api.draw_text(78 + sx, 30, subslice(&buf, 0, p), FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
 
     api.draw_line(6 + sx, 36, 121 + sx, 36, COLOR_FILL);
     if st.sw_lap_cnt > 0 {

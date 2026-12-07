@@ -146,7 +146,9 @@ impl PackageCatalog {
         self.scan_window(filesystem, 0);
     }
 
-    /// Stream an unlimited `/apps/` catalog, caching `[vfo, settings]` + the 6-app window `[offset..offset+6)`.
+    /// Stream an unlimited `/apps/` catalog in ONE single `list_dir` pass, caching
+    /// `[vfo, settings]` + the 6-app window `[offset..offset+6)` without reading headers
+    /// of out-of-window packages.
     #[cfg(feature = "filesystem")]
     pub fn scan_window<D: kernfs::BlockDevice>(
         &mut self,
@@ -158,69 +160,49 @@ impl PackageCatalog {
         self.total_user_apps = 0;
         self.window_offset = offset;
 
-        let mut dir_idx = 0u32;
-        loop {
-            let mut found = false;
-            let mut path_buf = InlineStr::<20>::new();
-            let mut fsize = 0usize;
-            let mut cur = 0u32;
-            let _ = filesystem.list_dir("/apps", |name, size, _perm, is_dir| {
-                if found {
-                    return;
-                }
-                if cur == dir_idx {
-                    found = true;
-                    let base = extract_filename(name);
-                    let b = base.as_bytes();
-                    if !is_dir
-                        && size > 0
-                        && !base.is_empty()
-                        && is_package_ext(b)
-                        && !b.ends_with(b".mod")
-                        && !utils::format::ascii_eq_ignore_case(base, "home.krx")
-                    {
-                        unsafe {
-                            core::ptr::copy_nonoverlapping(
-                                b"/apps/".as_ptr(),
-                                path_buf.buf.as_mut_ptr(),
-                                6,
-                            );
-                        }
-                        path_buf.len =
-                            utils::format::copy_trunc_utf8(&mut path_buf.buf, 6, base);
-                        fsize = size;
-                    }
-                }
-                cur += 1;
-            });
-            if !found {
-                break;
+        let mut want: heapless::Vec<InlineStr<20>, MAX_CATALOG_PACKAGES> = heapless::Vec::new();
+        let mut user_idx = 0u16;
+        let _ = filesystem.list_dir("/apps", |name, size, _perm, is_dir| {
+            let base = extract_filename(name);
+            let b = base.as_bytes();
+            if is_dir
+                || size == 0
+                || base.is_empty()
+                || !is_package_ext(b)
+                || b.ends_with(b".mod")
+                || utils::format::ascii_eq_ignore_case(base, "home.krx")
+            {
+                return;
             }
-            dir_idx += 1;
-            if fsize == 0 || path_buf.is_empty() {
-                continue;
-            }
-            let base = extract_filename(path_buf.as_str());
             let is_core = utils::format::ascii_eq_ignore_case(base, "vfo.krx")
                 || utils::format::ascii_eq_ignore_case(base, "settings.krx");
+            let take = if is_core {
+                want.len() < MAX_CATALOG_PACKAGES
+            } else {
+                let u = user_idx;
+                user_idx = u.saturating_add(1);
+                u >= offset && u < offset.saturating_add(6) && want.len() < MAX_CATALOG_PACKAGES
+            };
+            if take {
+                let mut path_buf = InlineStr::<20>::new();
+                unsafe {
+                    core::ptr::copy_nonoverlapping(b"/apps/".as_ptr(), path_buf.buf.as_mut_ptr(), 6);
+                }
+                path_buf.len = utils::format::copy_trunc_utf8(&mut path_buf.buf, 6, base);
+                let _ = want.push(path_buf);
+            }
+        });
+        self.total_user_apps = user_idx;
+
+        for path_buf in want.iter() {
+            let base = extract_filename(path_buf.as_str());
             if let Ok((hdr_buf, summary)) =
                 crate::runtime::read_krx_summary_in_scratch(filesystem, path_buf.as_str())
             {
                 if summary.preamble.execution_class().is_none()
                     || summary.exec_type != KrxExecType::App
+                    || self.entries.len() >= MAX_CATALOG_PACKAGES
                 {
-                    continue;
-                }
-                let want_store = if is_core {
-                    self.entries.len() < MAX_CATALOG_PACKAGES
-                } else {
-                    let u = self.total_user_apps;
-                    self.total_user_apps = u.saturating_add(1);
-                    u >= offset
-                        && u < offset.saturating_add(6)
-                        && self.entries.len() < MAX_CATALOG_PACKAGES
-                };
-                if !want_store {
                     continue;
                 }
                 let dst_idx = self.entries.len();
@@ -233,7 +215,7 @@ impl PackageCatalog {
                 entry.is_valid = true;
                 entry.exec_type = summary.exec_type;
                 entry.icon_id = summary.icon_id;
-                entry.path = path_buf;
+                entry.path = *path_buf;
                 let stem_len = base.len().saturating_sub(4);
                 let title = summary
                     .title

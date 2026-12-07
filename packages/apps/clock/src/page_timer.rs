@@ -27,9 +27,9 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let secs = (rem_s - (mins as u32) * 60) as u8;
     let sub = (st.tm_rem_ms & 0x3FF) as u16;
 
-    draw_big_pair(api, 29 + sx, 12, mins);
-    draw_big_colon(api, 62 + sx, 12, st.tm_running == 0 || sub > 380);
-    draw_big_pair(api, 69 + sx, 12, secs);
+    draw_big_pair(api, 38 + sx, 14, mins);
+    draw_big_colon(api, 63 + sx, 14, st.tm_running == 0 || sub > 380);
+    draw_big_pair(api, 68 + sx, 14, secs);
 
     api.draw_rect(10 + sx, 37, 108, 6, COLOR_FILL);
     api.clear_corners(10 + sx, 37, 108, 6);

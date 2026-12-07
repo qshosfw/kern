@@ -18,19 +18,19 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     api.clear();
     let sx = st.slide_x;
 
-    // Hero 13x21 big digits: HH : MM
-    draw_big_pair(api, 12 + sx, 12, st.cur_hr);
-    let colon_on = st.edit_mode != 0 || st.cur_ms < 620;
-    draw_big_colon(api, 45 + sx, 12, colon_on);
-    draw_big_pair(api, 52 + sx, 12, st.cur_min);
+    // Hero 8x15 geometric sans-serif big digits: HH : MM (centered left of :SS)
+    draw_big_pair(api, 22 + sx, 14, st.cur_hr);
+    if st.edit_mode != 0 || st.cur_ms < 620 {
+        api.fill_rect(43 + sx, 18, 2, 2, COLOR_FILL);
+        api.fill_rect(43 + sx, 24, 2, 2, COLOR_FILL);
+    }
+    draw_big_pair(api, 48 + sx, 14, st.cur_min);
 
-    // Active edit field underline on HH or MM
     if st.edit_mode != 0 && st.edit_field <= 1 {
-        let ux = if st.edit_field == 0 { 12 } else { 52 };
-        api.fill_rect(ux + sx, 34, 29, 2, COLOR_FILL);
+        let ux = if st.edit_field == 0 { 22 } else { 48 };
+        api.fill_rect(ux + sx, 31, 18, 2, COLOR_FILL);
     }
 
-    // Right column: source/field pill + :SS readout
     let tag: &[u8] = if st.edit_mode != 0 {
         nth_packed_slice(b"HOUR\0MIN\0YEAR\0MON\0DAY\0", st.edit_field.min(4))
     } else if st.time_src != 0 {
@@ -39,14 +39,21 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         b"RTC"
     };
     let tw = api.measure_text(tag, FONT_TOMTHUMB) + 4;
-    api.fill_rect(88 + sx, 12, tw as u8, 7, COLOR_FILL);
-    api.clear_corners(88 + sx, 12, tw as u8, 7);
-    api.draw_text(90 + sx, 17, tag, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+    api.fill_rect(74 + sx, 14, tw as u8, 7, COLOR_FILL);
+    api.clear_corners(74 + sx, 14, tw as u8, 7);
+    api.draw_text(76 + sx, 19, tag, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
 
     let mut buf = [0u8; 24];
     set_byte(&mut buf, 0, b':');
     let p = push_2d(api, &mut buf, 1, st.cur_sec);
-    api.draw_text(88 + sx, 32, subslice(&buf, 0, p), FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
+    api.draw_text(
+        74 + sx,
+        29 + st.sec_anim as i16,
+        subslice(&buf, 0, p),
+        FONT_MUMATRIX,
+        COLOR_FILL,
+        ALIGN_LEFT,
+    );
 
     // Smooth animated sub-second sweep bar (y = 38..41)
     api.draw_rect(12 + sx, 38, 104, 3, COLOR_FILL);
