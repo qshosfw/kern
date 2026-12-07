@@ -72,6 +72,7 @@ fn start_script(api: &KrxApiTable, st: &mut ScriptState) {
         core::ptr::write_volatile(&mut st.gfx_mode, 0);
         core::ptr::write_volatile(&mut st.gfx_cnt, 0);
         core::ptr::write_volatile(&mut st.con_count, 0);
+        core::ptr::write_volatile(&mut st.con_top, 0);
         core::ptr::write_volatile(&mut st.code_len, 0);
         core::ptr::write_volatile(&mut st.str_len, 0);
         core::ptr::write_volatile(&mut st.cmp_pos, 0);
@@ -124,6 +125,10 @@ fn step_nav(api: &KrxApiTable, st: &mut ScriptState, d: i8) {
         VIEW_PERMS => {
             st.perm_sel = wrap_step(st.perm_sel, d, 5);
         }
+        VIEW_RUN if st.gfx_mode == 0 => {
+            let max_top = st.con_count.saturating_sub(6);
+            st.con_top = ((st.con_top as i16) + (d as i16)).clamp(0, max_top as i16) as u8;
+        }
         _ => {}
     }
 }
@@ -166,7 +171,7 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
     }
     if ev.kind == KRX_EV_ENCODER {
         let d = if (ev.payload as i32) < 0 { -1 } else { 1 };
-        if st.view == VIEW_RUN {
+        if st.view == VIEW_RUN && st.gfx_mode != 0 {
             st.last_key = if d < 0 { key::UP } else { key::DOWN };
         } else {
             step_nav(api, st, d);
@@ -231,13 +236,6 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
     if ev.payload != key::STATE_PRESSED {
         return 0;
     }
-    if st.view == VIEW_RUN {
-        if k != key::EXIT {
-            st.last_key = k;
-            return 1;
-        }
-        return 0;
-    }
     let flip = api.prop_get(prop::NAV_LAYOUT) != 0;
     let d: i8 = match k {
         key::UP => if flip { 1 } else { -1 },
@@ -246,6 +244,19 @@ fn on_event(api: &KrxApiTable, st: &mut ScriptState, ev: &KrxEvent) -> u32 {
         key::KEY8 => 1,
         _ => 0,
     };
+    if st.view == VIEW_RUN {
+        if st.gfx_mode == 0 && d != 0 {
+            st.held_dir = d;
+            st.repeat_ms = 230;
+            step_nav(api, st, d);
+            return 1;
+        }
+        if k != key::EXIT {
+            st.last_key = k;
+            return 1;
+        }
+        return 0;
+    }
     if d != 0 {
         st.held_dir = d;
         st.repeat_ms = 230;
@@ -316,7 +327,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         }
         KRX_OP_RENDER => {
             if st.view == VIEW_RUN && st.gfx_mode != 0 {
-                let _ = run_pg(api, st, PAGE_BI, 1);
+                let _ = run_pg(api, st, PAGE_VM, 1);
             } else {
                 api.clear();
                 let pg = if st.view == VIEW_RUN || st.view == VIEW_EDIT {

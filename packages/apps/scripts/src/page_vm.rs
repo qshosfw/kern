@@ -7,7 +7,9 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, Op, krx_entry};
+use kern_sdk::{
+    ALIGN_LEFT, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, krx_entry, sub,
+};
 use shared::*;
 
 const STR_TAG: i32 = 0x4000_0000;
@@ -143,7 +145,67 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
                 }
                 st.bi_id = bi;
                 st.bi_argc = n as u8;
-                return 2; // Yield to main.rs -> PAGE_BI!
+                // Hot-path GFX / timing / math builtins execute directly in PAGE_VM (0 flash faults/frame!)
+                match bi {
+                    BI_CLEAR => {
+                        if (st.active_perms & PERM_GFX) == 0 {
+                            st.vm_state = VM_ERR;
+                            return 1;
+                        }
+                        st.gfx_mode = 1;
+                        st.gfx_cnt = 0;
+                        push(st, 0);
+                    }
+                    BI_PIXEL | BI_RECT | BI_FILL | BI_LINE | BI_TEXT => {
+                        if (st.active_perms & PERM_GFX) == 0 {
+                            st.vm_state = VM_ERR;
+                            return 1;
+                        }
+                        st.gfx_mode = 1;
+                        let idx = st.gfx_cnt as usize;
+                        if idx < MAX_GFX_CMDS {
+                            let (a0, a1, a2, a3, a4) = (
+                                st.bi_args[0],
+                                st.bi_args[1],
+                                st.bi_args[2],
+                                st.bi_args[3],
+                                st.bi_args[4],
+                            );
+                            let (p2, p3, col) = if bi == BI_PIXEL {
+                                (1i16, 1i32, (a2 & 1) as u8)
+                            } else if bi == BI_TEXT {
+                                (0i16, a2, COLOR_FILL)
+                            } else {
+                                (a2 as i16, a3, (a4 & 1) as u8)
+                            };
+                            unsafe {
+                                *st.gfx_cmds.get_unchecked_mut(idx) = GfxCmd {
+                                    op: bi,
+                                    col,
+                                    x: a0 as i16,
+                                    y: a1 as i16,
+                                    p2,
+                                    p3,
+                                };
+                            }
+                            st.gfx_cnt = (idx + 1) as u8;
+                        }
+                        push(st, 0);
+                    }
+                    BI_WAIT => {
+                        st.wait_ms = (st.bi_args[0] as u16).min(5000);
+                        push(st, 0);
+                        return 1;
+                    }
+                    BI_KEY => {
+                        let k = st.last_key as i32;
+                        st.last_key = 0;
+                        push(st, k);
+                    }
+                    BI_TICK => push(st, st.tick_ctr as i32),
+                    BI_ABS => push(st, st.bi_args[0].abs()),
+                    _ => return 2,
+                }
             }
             OP_UCALL => {
                 let w = read_u16(st);
@@ -182,12 +244,68 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
     1
 }
 
-fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+#[inline(never)]
+fn replay_gfx(api: &KrxApiTable, st: &ScriptState) {
+    const DRAW_OPS: [u8; 4] = [
+        sub::gfx_draw::FILL_RECT,
+        sub::gfx_draw::RECT,
+        sub::gfx_draw::FILL_RECT,
+        sub::gfx_draw::LINE,
+    ];
+    let cnt = (st.gfx_cnt as usize).min(MAX_GFX_CMDS);
+    let mut i = 0usize;
+    while i < cnt {
+        let cmd = unsafe { *st.gfx_cmds.get_unchecked(i) };
+        if cmd.op == BI_TEXT {
+            let v = cmd.p3;
+            let mut tmp = [0u8; 12];
+            let slice = if (v & STR_TAG) != 0 {
+                let off = ((v >> 8) & 0xFF) as usize;
+                let end = (off + ((v & 0xFF) as usize)).min(MAX_STRS);
+                subslice(&st.str_pool, off, end)
+            } else {
+                let mut p = 12usize;
+                let mut u = v.unsigned_abs();
+                loop {
+                    p -= 1;
+                    let (q, r) = udiv_mod(api, u, 10);
+                    set_byte(&mut tmp, p, b'0' + (r as u8));
+                    u = q;
+                    if u == 0 || p <= 1 {
+                        break;
+                    }
+                }
+                if v < 0 {
+                    p -= 1;
+                    set_byte(&mut tmp, p, b'-');
+                }
+                subslice(&tmp, p, 12)
+            };
+            api.draw_text(cmd.x, cmd.y, slice, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        } else if cmd.op >= BI_PIXEL && cmd.op <= BI_LINE {
+            let s_op = unsafe { *DRAW_OPS.get_unchecked((cmd.op - BI_PIXEL) as usize) };
+            let _ = api.call_op(
+                Op::GfxDraw,
+                (s_op as usize) | ((cmd.col as usize) << 8),
+                (cmd.x as u16 as usize) | ((cmd.y as u16 as usize) << 16),
+                (cmd.p2 as u16 as usize) | ((cmd.p3 as u16 as usize) << 16),
+            );
+        }
+        i += 1;
+    }
+}
+
+fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut ScriptState) };
-    step_vm(api, st)
+    if cmd == 1 {
+        replay_gfx(api, st);
+        1
+    } else {
+        step_vm(api, st)
+    }
 }
 
 krx_entry!(page_entry);

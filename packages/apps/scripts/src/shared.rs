@@ -27,14 +27,14 @@ pub const MODAL_EDIT_LINE: u8 = 72;
 pub const MODAL_NEW_NAME: u8 = 73;
 
 pub const MAX_SCRIPTS: usize = 8;
-pub const MAX_SRC: usize = 512;
-pub const MAX_CODE: usize = 352;
-pub const MAX_STRS: usize = 160;
+pub const MAX_SRC: usize = 432;
+pub const MAX_CODE: usize = 304;
+pub const MAX_STRS: usize = 128;
 pub const MAX_VARS: usize = 20;
 pub const MAX_FUNCS: usize = 6;
 pub const MAX_CALL_DEPTH: usize = 6;
 pub const MAX_STACK: usize = 24;
-pub const MAX_CON_LINES: usize = 7;
+pub const MAX_CON_LINES: usize = 10;
 pub const CON_COLS: usize = 26;
 
 // Sandbox permission bits
@@ -121,7 +121,7 @@ pub const RES_FOR_LIM: u8 = 8;
 pub const RES_FOR_STEP: u8 = 9;
 
 pub const MAX_CF: usize = 6;
-pub const MAX_GFX_CMDS: usize = 16;
+pub const MAX_GFX_CMDS: usize = 12;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -225,6 +225,7 @@ pub struct ScriptState {
     pub gfx_mode: u8,
     pub last_key: u8,
     pub con_count: u8,
+    pub con_top: u8,
     pub src_dirty: u8,
     pub active_perms: u8,
     pub sp: u8,
@@ -264,11 +265,12 @@ pub struct ScriptState {
     pub func_param_cnt: [u8; MAX_FUNCS],
     pub ret_pcs: [u16; MAX_CALL_DEPTH],
     pub stack: [i32; MAX_STACK],
-    pub con_lines: [[u8; CON_COLS]; MAX_CON_LINES],
     pub path_buf: [u8; 40],
     pub scratch: [u8; 128],
     pub str_pool: [u8; MAX_STRS],
-    pub gfx_cmds: [GfxCmd; MAX_GFX_CMDS],
     pub code: [u8; MAX_CODE],
     pub src: [u8; MAX_SRC],
+    pub con_lines: [[u8; CON_COLS]; MAX_CON_LINES],
+    pub gfx_cmds: [GfxCmd; MAX_GFX_CMDS],
+    pub sizes: [u16; MAX_SCRIPTS],
 }

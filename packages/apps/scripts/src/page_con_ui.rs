@@ -31,20 +31,31 @@ fn render_console(api: &KrxApiTable, st: &ScriptState) {
             ALIGN_CENTER,
         );
     } else {
+        let top = (st.con_top as usize).min(st.con_count.saturating_sub(1) as usize);
+        let vis = (st.con_count as usize).saturating_sub(top).min(6);
         let mut r = 0usize;
-        let cnt = (st.con_count as usize).min(6);
-        while r < cnt {
-            let line = unsafe { st.con_lines.get_unchecked(r) };
+        while r < vis {
+            let line = unsafe { st.con_lines.get_unchecked(top + r) };
             let len = cstr_len(line);
             api.draw_text(
                 3,
                 16 + (r as i16) * 7,
-                subslice(line, 0, len.min(28)),
+                subslice(line, 0, len.min(26)),
                 FONT_TOMTHUMB,
                 COLOR_FILL,
                 ALIGN_LEFT,
             );
             r += 1;
+        }
+        if st.con_count > 6 {
+            api.draw_scrollbar(
+                125,
+                10,
+                42,
+                (top as u16) * 7,
+                (st.con_count as u16) * 7,
+                42,
+            );
         }
     }
     api.fill_rect(0, 54, 128, 10, COLOR_CLEAR);

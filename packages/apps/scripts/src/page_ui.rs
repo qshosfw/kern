@@ -45,19 +45,29 @@ fn render_list(api: &KrxApiTable, st: &ScriptState) {
                 nlen -= 4;
             }
             let pm = unsafe { *st.perms.get_unchecked(i as usize) };
-            let tag: &[u8] = if (pm & PERM_GFX) != 0 { b"GFX" } else { b"CLI" };
+            let sz_b = unsafe { *st.sizes.get_unchecked(i as usize) };
+            let mut sbuf = [0u8; 8];
+            let slen = if sz_b >= 1024 {
+                let p = push_u16_dec(&mut sbuf, 0, (sz_b + 511) >> 10, 1);
+                set_byte(&mut sbuf, p, b'K');
+                p + 1
+            } else {
+                let p = push_u16_dec(&mut sbuf, 0, sz_b, 1);
+                set_byte(&mut sbuf, p, b'B');
+                p + 1
+            };
             let w = KrxWidget {
                 p0: nm.as_ptr(),
-                p1: tag.as_ptr(),
+                p1: sbuf.as_ptr(),
                 x: 2,
                 y,
                 len0: nlen.min(18) as u16,
-                len1: tag.len() as u16,
+                len1: slen as u16,
                 extra: 0,
                 w: 120,
                 h: 11,
                 a: if i == st.sel { 1 } else { 0 },
-                b: icon::FILE_LOG,
+                b: if (pm & PERM_GFX) != 0 { icon::MONITOR } else { icon::FILE_LOG },
                 _pad: [0; 2],
             };
             let _ = api.call_op(

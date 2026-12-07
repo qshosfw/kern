@@ -77,7 +77,10 @@ fn scan_scripts(api: &KrxApiTable, st: &mut ScriptState) {
         let plen = build_script_path(st, idx);
         let n = api.read_file(subslice(&st.path_buf, 0, plen), &mut st.scratch);
         let pm = if n > 0 { parse_perm_hdr(&st.scratch, n as usize) } else { PERM_DEFAULT };
-        unsafe { *st.perms.get_unchecked_mut(idx) = pm };
+        unsafe {
+            *st.perms.get_unchecked_mut(idx) = pm;
+            *st.sizes.get_unchecked_mut(idx) = ent.size.min(65535) as u16;
+        }
         st.count += 1;
     }
     if !has_lua {
@@ -92,6 +95,8 @@ fn scan_scripts(api: &KrxApiTable, st: &mut ScriptState) {
             let _ = copy_bytes(d1, 0, b"sysmon.lua");
             st.perms[0] = 31;
             st.perms[1] = 17;
+            st.sizes[0] = DEMO_BOUNCE.len() as u16;
+            st.sizes[1] = DEMO_SYSMON.len() as u16;
             st.count = 2;
         }
     }

@@ -89,9 +89,9 @@ fn exec_bi(api: &KrxApiTable, st: &mut ScriptState) {
     let mut ret: i32 = 0;
     match bi {
         BI_PRINT => {
-            if (st.con_count as usize) >= 6 {
+            if (st.con_count as usize) >= MAX_CON_LINES {
                 let mut r = 1usize;
-                while r < 6 {
+                while r < MAX_CON_LINES {
                     let mut c = 0usize;
                     while c < CON_COLS {
                         unsafe {
@@ -102,10 +102,13 @@ fn exec_bi(api: &KrxApiTable, st: &mut ScriptState) {
                     }
                     r += 1;
                 }
-                st.con_count = 5;
+                st.con_count = (MAX_CON_LINES - 1) as u8;
             }
             let row = st.con_count as usize;
             st.con_count += 1;
+            if st.con_count > 6 {
+                st.con_top = st.con_count - 6;
+            }
             let dst = unsafe { st.con_lines.get_unchecked_mut(row) };
             let mut p = 0usize;
             let mut i = 0usize;
@@ -123,6 +126,7 @@ fn exec_bi(api: &KrxApiTable, st: &mut ScriptState) {
         }
         BI_CLS => {
             st.con_count = 0;
+            st.con_top = 0;
             st.gfx_mode = 0;
         }
         BI_CLEAR => {
