@@ -1,0 +1,31 @@
+name = "Language & Fonts"
+output = "lang.mod"
+author = "KERN-SYS"
+type = "module"
+runtime = "resident"
+icon = "FONT"
+caps = [
+    "DISPLAY_DIRECT",
+    "KEYPAD",
+    "STORAGE_READ",
+    "STORAGE_WRITE",
+    "PREFERENCES",
+    "HARDWARE_CRC",
+]
+root = "lang.c"
+
+[[action]]
+scope = ["HOOK"]
+hook = "settings.language"
+label = "Language & Fonts"
+
+icon_8 = """
+.######.
+...##...
+...##...
+...##...
+...##...
+...##...
+..####..
+........
+"""

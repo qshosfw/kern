@@ -87,6 +87,15 @@ fn on_confirm(api: &KrxApiTable, st: &mut SharedState) -> u32 {
         VIEW_HOME => {
             let cid = st.home_cat_id(st.sel);
             if cid == CAT_LANGUAGE {
+                let want = hook_id(b"settings.language");
+                let all = (st.all_hook_count as usize).min(MAX_CAT_HOOKS);
+                let mut i = 0usize;
+                while i < all {
+                    if unsafe { st.hooks.get_unchecked(i) }.hook_id == want {
+                        return chain_page(PAGE_HOOKS, 2, cid);
+                    }
+                    i += 1;
+                }
                 return chain_page(PAGE_ASSETS, CMD_ASSET_OPEN, ASSET_LANG);
             }
             if (DIRECT_HOOK_CATS & (1u16 << cid)) != 0 {
