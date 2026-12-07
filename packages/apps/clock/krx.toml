@@ -12,11 +12,13 @@ caps = [
     "KEYPAD",
     "PREFERENCES",
     "AUDIO_OUTPUT",
+    "REAL_TIME_CLOCK",
 ]
 root = "main.rs"
 blocks = [
     "page_clock.rs",
-    "page_chrono.rs",
+    "page_watch.rs",
+    "page_timer.rs",
     "page_cal.rs",
 ]
 

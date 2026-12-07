@@ -1,22 +1,23 @@
-//! Shared zero-heap state & Gregorian calendar helpers for `clock.krx` (`P1 v2`).
+//! Shared zero-heap state, 13x21 big-digit renderer & Gregorian helpers for `clock.krx` (`P1 v2`).
 #![allow(dead_code, unused_imports)]
 
 pub use kern_sdk::util::{
     byte_at, copy_bytes, draw_key_badge, draw_key_badge_right, fill_bytes, push_u16_dec, set_byte,
     set_status_title as set_title, subslice,
 };
-use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, nth_packed_slice,
-};
+use kern_sdk::{COLOR_CLEAR, COLOR_FILL, KrxApiTable, Op};
 
 pub const TAB_CLOCK: u8 = 0;
 pub const TAB_WATCH: u8 = 1;
 pub const TAB_TIMER: u8 = 2;
 pub const TAB_CAL: u8 = 3;
 
-pub const TAB_NAMES: &[u8] = b"Clock\0Watch\0Timer\0Cal\0";
+pub const TAB_TITLES: &[u8] = b"Clock\0Stopwatch\0Timer\0Calendar\0";
 pub const WEEKDAYS: &[u8] = b"Sun\0Mon\0Tue\0Wed\0Thu\0Fri\0Sat\0";
 pub const MONTHS: &[u8] = b"Jan\0Feb\0Mar\0Apr\0May\0Jun\0Jul\0Aug\0Sep\0Oct\0Nov\0Dec\0";
+
+/// 7-segment bitmask for digits 0..=9 (`a=0, b=1, c=2, d=3, e=4, f=5, g=6`).
+const SEG7: [u8; 10] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F];
 
 #[repr(C, align(4))]
 pub struct State {
@@ -58,11 +59,14 @@ pub struct State {
     pub cal_mon: u8,
     pub cal_year: u16,
 
-    // Tabs & kinetic UI animation
+    // Tabs, key-repeat & kinetic UI animation
     pub tab: u8,
+    pub held_key: u8,
+    pub repeat_steps: u8,
     pub _pad: u8,
-    pub tab_x: i16,
-    pub tab_tx: i16,
+    pub repeat_ms: u16,
+    pub dot_x: i16,
+    pub dot_tx: i16,
     pub slide_x: i16,
 }
 
@@ -119,25 +123,61 @@ pub fn push_2d(api: &KrxApiTable, dst: &mut [u8], off: usize, v: u8) -> usize {
     off + 2
 }
 
-/// Shared animated 4-tab top strip (`y = 9..17`).
+/// Draws a crisp 13x21 px DeltaFW / VFO-style rounded 7-segment digit (`0..=9`).
 #[inline(never)]
-pub fn draw_tabs(api: &KrxApiTable, st: &State) {
-    api.fill_rect(0, 0, 128, 18, COLOR_CLEAR);
-    api.draw_line(0, 17, 127, 17, COLOR_FILL);
-    api.fill_rect(st.tab_x, 9, 30, 8, COLOR_FILL);
-    api.clear_corners(st.tab_x, 9, 30, 8);
-    let mut i = 0u8;
+pub fn draw_big_digit(api: &KrxApiTable, x: i16, y: i16, d: u8) {
+    let m = byte_at(&SEG7, (d as usize).min(9));
+    // Horizontal bars (a=top, g=mid, d=bot): 9x3 centered with 2px side inset
+    if (m & 0x01) != 0 {
+        api.fill_rect(x + 2, y, 9, 3, COLOR_FILL);
+    }
+    if (m & 0x40) != 0 {
+        api.fill_rect(x + 2, y + 9, 9, 3, COLOR_FILL);
+    }
+    if (m & 0x08) != 0 {
+        api.fill_rect(x + 2, y + 18, 9, 3, COLOR_FILL);
+    }
+    // Vertical bars (f=top-L, b=top-R, e=bot-L, c=bot-R): 3x8
+    if (m & 0x20) != 0 {
+        api.fill_rect(x, y + 2, 3, 8, COLOR_FILL);
+    }
+    if (m & 0x02) != 0 {
+        api.fill_rect(x + 10, y + 2, 3, 8, COLOR_FILL);
+    }
+    if (m & 0x10) != 0 {
+        api.fill_rect(x, y + 11, 3, 8, COLOR_FILL);
+    }
+    if (m & 0x04) != 0 {
+        api.fill_rect(x + 10, y + 11, 3, 8, COLOR_FILL);
+    }
+}
+
+/// Draws a 2-digit big pair (`00..=99`, total width `29 px`: 13 + 3 + 13).
+#[inline(never)]
+pub fn draw_big_pair(api: &KrxApiTable, x: i16, y: i16, v: u8) {
+    let tens = udiv(api, v as u32, 10) as u8;
+    let ones = v - tens * 10;
+    draw_big_digit(api, x, y, tens);
+    draw_big_digit(api, x + 16, y, ones);
+}
+
+/// Draws a pulsing 3x21 big colon between two big digit pairs.
+#[inline(never)]
+pub fn draw_big_colon(api: &KrxApiTable, x: i16, y: i16, on: bool) {
+    if on {
+        api.fill_rect(x, y + 5, 3, 3, COLOR_FILL);
+        api.fill_rect(x, y + 13, 3, 3, COLOR_FILL);
+    }
+}
+
+/// Draws the animated 4-dot gliding tab indicator centered in the footer (`x = 50..78, y = 58`).
+#[inline(never)]
+pub fn draw_tab_dots(api: &KrxApiTable, st: &State) {
+    let mut i = 0i16;
     while i < 4 {
-        let tx = 1 + (i as i16) * 32;
-        let sel = i == st.tab;
-        api.draw_text(
-            tx + 15,
-            15,
-            nth_packed_slice(TAB_NAMES, i),
-            FONT_TOMTHUMB,
-            if sel { COLOR_CLEAR } else { COLOR_FILL },
-            ALIGN_CENTER,
-        );
+        api.draw_rect(51 + i * 7, 58, 3, 3, COLOR_FILL);
         i += 1;
     }
+    api.fill_rect(st.dot_x, 57, 7, 5, COLOR_FILL);
+    api.clear_corners(st.dot_x, 57, 7, 5);
 }
