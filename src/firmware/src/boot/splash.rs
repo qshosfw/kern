@@ -116,7 +116,7 @@ pub fn load_and_render_splash(
     storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     path: &str,
 ) -> bool {
-    if path.is_empty() || !storage.exists(path) {
+    if path.is_empty() {
         return false;
     }
     let buf = &mut crate::data::arena::transient_arena_bytes_mut()[2048..3080];
@@ -134,11 +134,12 @@ pub fn load_and_render_splash(
 /// Render procedural high-tech KERN banner fallback
 pub fn render_default_banner(canvas: &mut Canvas) {
     canvas.clear();
-    gfx::elements::draw_sheet_frame(canvas, "KERN OS", 12, 40);
+    canvas.draw_rect(4, 12, 120, 40, gfx::Color::Fill);
+    canvas.clear_corners(4, 12, 120, 40);
     gfx::text::draw_str_align(
         canvas,
         64,
-        26,
+        35,
         "KERN FIRMWARE",
         &gfx::fonts::mumatrix_regular::FONT,
         gfx::Color::Fill,

@@ -312,15 +312,17 @@ pub fn load_active_calib<D: BlockDevice>(
     let Some(staging) = crate::data::arena::try_staging_buf() else {
         return;
     };
-    let mut loaded = read_valid_calib(vfs, CALIB_FILE_PATH, staging);
-    if !loaded {
-        if read_valid_calib(vfs, CALIB_BAK_PATH, staging) {
-            loaded = true;
-        } else {
+    let loaded = read_valid_calib(vfs, CALIB_FILE_PATH, staging);
+    let loaded = if loaded {
+        true
+    } else {
+        let from_bak = read_valid_calib(vfs, CALIB_BAK_PATH, staging);
+        if !from_bak {
             fill_default_calibration(staging);
         }
         let _ = write_protected_sys_file(vfs, CALIB_FILE_PATH, staging);
-    }
+        from_bak
+    };
 
     const _: () = {
         assert!(core::mem::offset_of!(CalibSignature, hardware_serial) == 8);

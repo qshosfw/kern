@@ -234,21 +234,23 @@ pub fn bpe_expand(dict: &[u8; BPE_DICT_BYTES], src: &[u8], out: &mut [u8]) -> Op
         let mut sp = 1usize;
         while sp > 0 {
             sp -= 1;
-            let sym = stack[sp];
+            let sym = unsafe { *stack.get_unchecked(sp) };
             if let Some(tidx) = bpe_token_index(sym) {
-                if sp + 2 > stack.len() {
+                let p = tidx << 1;
+                if sp + 2 > stack.len() || p + 1 >= BPE_DICT_BYTES {
                     return None;
                 }
-                let p = tidx << 1;
                 // Push right first so left is popped first (in-order expansion).
-                stack[sp] = dict[p + 1];
-                stack[sp + 1] = dict[p];
+                unsafe {
+                    *stack.get_unchecked_mut(sp) = *dict.get_unchecked(p + 1);
+                    *stack.get_unchecked_mut(sp + 1) = *dict.get_unchecked(p);
+                }
                 sp += 2;
             } else {
                 if w >= out.len() {
                     return None;
                 }
-                out[w] = sym;
+                unsafe { *out.get_unchecked_mut(w) = sym };
                 w += 1;
             }
         }

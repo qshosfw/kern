@@ -519,15 +519,11 @@ impl Canvas {
     /// Apply Bayer 4x4 dither reveal across the entire 128x64 canvas.
     /// Pixels where `threshold >= progress` are cleared (progress: 0..=16).
     pub fn apply_dither_mask(&mut self, progress: u8) {
-        if progress == 0 {
-            self.clear();
-        } else {
-            if progress < 16 {
-                self.apply_word_mask(progress, false);
-            }
-            self.sync_planes();
-            self.mark_all_dirty();
+        if progress < 16 {
+            self.apply_word_mask(progress, false);
         }
+        self.sync_planes();
+        self.mark_all_dirty();
     }
 
     /// Dim `start_y..64` with an idempotent 50% dim + 12.5% diagonal micro-dot stipple
@@ -552,16 +548,10 @@ impl Canvas {
                     LCD_WIDTH / 4,
                 )
             };
-            if keep_above == 0 {
-                for w in words {
-                    *w = (*w & DIM_WORD) | DOT_WORD;
-                }
-            } else {
-                let keep_w = u32::from_le_bytes([keep_above; 4]);
-                for w in words {
-                    let cur = *w;
-                    *w = (cur & keep_w) | (((cur & DIM_WORD) | DOT_WORD) & !keep_w);
-                }
+            let keep_w = u32::from_le_bytes([keep_above; 4]);
+            for w in words {
+                let cur = *w;
+                *w = (cur & keep_w) | (((cur & DIM_WORD) | DOT_WORD) & !keep_w);
             }
             self.mark_span(page, 0, 127);
         }

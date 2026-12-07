@@ -1,12 +1,16 @@
 pub mod calibration;
 #[cfg(all(feature = "filesystem", feature = "i18n"))]
 pub mod lang;
-#[cfg(all(feature = "filesystem", feature = "krx_native", not(feature = "i18n")))]
+#[cfg(all(
+    feature = "filesystem",
+    feature = "target_k10pro",
+    not(feature = "i18n")
+))]
 #[path = "services/lang_mod.rs"]
 pub mod lang;
 #[cfg(not(any(
     all(feature = "filesystem", feature = "i18n"),
-    all(feature = "filesystem", feature = "krx_native")
+    all(feature = "filesystem", feature = "target_k10pro")
 )))]
 pub mod lang {
     #[inline(always)]
