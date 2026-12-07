@@ -60,19 +60,16 @@ fn be32(b: &[u8], o: usize) -> u32 {
 
 #[inline(never)]
 fn load_sector(api: &KrxApiTable, st: &mut MscState) {
-    let status_lba = DATA_START_LBA + ((STATUS_CLUST - 2) as u32) * SECTORS_PER_CLUSTER;
-    if st.cur_lba == status_lba {
-        fill_bytes(&mut st.sec_buf, b' ');
-        let p = copy_bytes(&mut st.sec_buf, 0, b"KERN STORAGE\nBattery: ");
-        let p = push_u16_dec(&mut st.sec_buf, p, api.prop_get(prop::BATT_PCT) as u16, 1);
-        let p = copy_bytes(&mut st.sec_buf, p, b"% (");
-        let p = push_u16_dec(&mut st.sec_buf, p, api.prop_get(prop::BATT_MV) as u16, 1);
-        let p = copy_bytes(&mut st.sec_buf, p, b" mV)\nFiles: ");
-        let p = push_u16_dec(&mut st.sec_buf, p, st.file_count as u16, 1);
-        let _ = copy_bytes(&mut st.sec_buf, p, b"\n");
-    } else {
-        let _ = call_paged(api, 0, st, 1);
-    }
+    let _ = call_paged(api, 0, st, 1);
+}
+
+#[inline(never)]
+fn reply_in(st: &mut MscState, data: &[u8], data_len: u32) {
+    let n = (data_len as usize).min(data.len());
+    let _ = copy_bytes(&mut st.sec_buf, 0, subslice(data, 0, n));
+    st.tx_len = n as u16;
+    st.residue = data_len.saturating_sub(n as u32);
+    st.bot_state = MSC_DATA_IN;
 }
 
 #[inline(never)]
@@ -94,17 +91,22 @@ fn handle_cbw(api: &KrxApiTable, st: &mut MscState, cbw: &[u8; 64]) {
         | ((byte_at(cbw, 11) as u32) << 24);
     let op = byte_at(cbw, 15);
     st.csw_status = 0;
+    st.residue = 0;
     st.rem_blocks = 0;
     st.sec_off = 0;
     st.tx_len = 0;
 
     match op {
-        0x00 | 0x1E => st.bot_state = MSC_SEND_CSW,
-        0x12 => {
-            let n = (data_len as usize).min(36);
-            let _ = copy_bytes(&mut st.sec_buf, 0, subslice(&INQUIRY_RESP, 0, n));
-            st.tx_len = n as u16;
-            st.bot_state = MSC_DATA_IN;
+        0x00 | 0x1B | 0x1E | 0x2F | 0x35 => st.bot_state = MSC_SEND_CSW,
+        0x12 => reply_in(st, &INQUIRY_RESP, data_len),
+        0x23 => {
+            let resp = [
+                0, 0, 0, 8,
+                (TOTAL_SECTORS >> 24) as u8, (TOTAL_SECTORS >> 16) as u8,
+                (TOTAL_SECTORS >> 8) as u8, TOTAL_SECTORS as u8,
+                0x02, 0x00, 0x02, 0x00,
+            ];
+            reply_in(st, &resp, data_len);
         }
         0x25 => {
             let last = TOTAL_SECTORS - 1;
@@ -112,23 +114,15 @@ fn handle_cbw(api: &KrxApiTable, st: &mut MscState, cbw: &[u8; 64]) {
                 (last >> 24) as u8, (last >> 16) as u8, (last >> 8) as u8, last as u8,
                 0, 0, 0x02, 0x00,
             ];
-            let _ = copy_bytes(&mut st.sec_buf, 0, &resp);
-            st.tx_len = 8;
-            st.bot_state = MSC_DATA_IN;
+            reply_in(st, &resp, data_len);
         }
-        0x1A => {
-            // MODE_SENSE_6: Read/Write enabled (WP bit = 0x00)
-            let resp = [0x03, 0x00, 0x00, 0x00];
-            let _ = copy_bytes(&mut st.sec_buf, 0, &resp);
-            st.tx_len = 4;
-            st.bot_state = MSC_DATA_IN;
-        }
+        0x1A => reply_in(st, &[0x03, 0, 0, 0], data_len),
+        0x5A => reply_in(st, &[0, 0x06, 0, 0, 0, 0, 0, 0], data_len),
         0x03 => {
-            fill_bytes(subslice_mut(&mut st.sec_buf, 0, 18), 0);
-            set_byte(&mut st.sec_buf, 0, 0x70);
-            set_byte(&mut st.sec_buf, 7, 10);
-            st.tx_len = 18;
-            st.bot_state = MSC_DATA_IN;
+            let mut resp = [0u8; 18];
+            set_byte(&mut resp, 0, 0x70);
+            set_byte(&mut resp, 7, 10);
+            reply_in(st, &resp, data_len);
         }
         0x28 => {
             // READ_10
@@ -143,7 +137,7 @@ fn handle_cbw(api: &KrxApiTable, st: &mut MscState, cbw: &[u8; 64]) {
             }
         }
         0x2A => {
-            // WRITE_10: accept 512 B sectors and commit file writes to KernFS!
+            // WRITE_10: accept 512 B sectors and commit file writes to KernFS
             st.cur_lba = be32(cbw, 17);
             st.rem_blocks = ((byte_at(cbw, 22) as u16) << 8) | (byte_at(cbw, 23) as u16);
             st.rx_rem = data_len;
@@ -152,6 +146,7 @@ fn handle_cbw(api: &KrxApiTable, st: &mut MscState, cbw: &[u8; 64]) {
         }
         _ => {
             st.csw_status = 1;
+            st.residue = data_len;
             st.bot_state = MSC_SEND_CSW;
         }
     }
@@ -233,12 +228,17 @@ fn pump_msc(api: &KrxApiTable, st: &mut MscState) -> bool {
             }
             MSC_SEND_CSW => {
                 let tag = st.cbw_tag;
+                let res = st.residue;
                 let mut csw = [0u8; 13];
                 let _ = copy_bytes(&mut csw, 0, b"USBS");
                 set_byte(&mut csw, 4, (tag & 0xFF) as u8);
                 set_byte(&mut csw, 5, ((tag >> 8) & 0xFF) as u8);
                 set_byte(&mut csw, 6, ((tag >> 16) & 0xFF) as u8);
                 set_byte(&mut csw, 7, ((tag >> 24) & 0xFF) as u8);
+                set_byte(&mut csw, 8, (res & 0xFF) as u8);
+                set_byte(&mut csw, 9, ((res >> 8) & 0xFF) as u8);
+                set_byte(&mut csw, 10, ((res >> 16) & 0xFF) as u8);
+                set_byte(&mut csw, 11, ((res >> 24) & 0xFF) as u8);
                 set_byte(&mut csw, 12, st.csw_status);
                 if api.usb_ep_io(4, true, csw.as_mut_ptr(), 13) == 13 {
                     st.bot_state = MSC_IDLE;

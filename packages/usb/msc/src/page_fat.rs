@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, krx_entry};
+use kern_sdk::{KrxApiTable, krx_entry, prop};
 use shared::*;
 
 const DIR_PATHS: &[u8] = b"/user/\0/pref/\0/apps/\0/sys/\0/user/media/\0/user/scripts/\0";
@@ -153,6 +153,17 @@ fn synth_sector(api: &KrxApiTable, st: &mut MscState, lba: u32) {
     if lba >= DATA_START_LBA {
         let rel = lba - DATA_START_LBA;
         let clust = (rel >> 2) as u16 + 2;
+        if clust == STATUS_CLUST && (rel & 3) == 0 {
+            fill_bytes(&mut st.sec_buf, b' ');
+            let p = copy_bytes(&mut st.sec_buf, 0, b"KERN STORAGE\nBattery: ");
+            let p = push_u16_dec(&mut st.sec_buf, p, api.prop_get(prop::BATT_PCT) as u16, 1);
+            let p = copy_bytes(&mut st.sec_buf, p, b"% (");
+            let p = push_u16_dec(&mut st.sec_buf, p, api.prop_get(prop::BATT_MV) as u16, 1);
+            let p = copy_bytes(&mut st.sec_buf, p, b" mV)\nFiles: ");
+            let p = push_u16_dec(&mut st.sec_buf, p, st.file_count as u16, 1);
+            let _ = copy_bytes(&mut st.sec_buf, p, b"\n");
+            return;
+        }
         let sub_sec = (rel & 3) as usize;
         if clust >= FIRST_DIR_CLUST && clust < STATUS_CLUST {
             let dir_id = (clust - FIRST_DIR_CLUST) as u8;
