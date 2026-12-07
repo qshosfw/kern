@@ -55,6 +55,42 @@ fn flush_pending_config_safe(hw: &mut SystemHardware) {
     }
 }
 
+/// UV-K10 Pro rotary power-switch (`PB7`, active-high with pull-down) monitor.
+///
+/// Once `PB7` has been observed HIGH (knob ON), 7 consecutive LOW 10 ms samples (~70 ms)
+/// latch a power-off event: safely quench RF TX/PA, flush pending preferences, and reset
+/// into the resident `8.0x` bootloader so turning the knob back ON with PTT enters DFU.
+#[cfg(feature = "target_k10pro")]
+pub(super) fn poll_k10pro_power_switch(hw: &mut SystemHardware) {
+    static mut SEEN_HIGH: bool = false;
+    static mut LOW_STREAK: u8 = 0;
+
+    if bsp::pins::POWER_SENSE.is_high() {
+        unsafe {
+            SEEN_HIGH = true;
+            LOW_STREAK = 0;
+        }
+        return;
+    }
+    let trigger = unsafe {
+        if !SEEN_HIGH {
+            false
+        } else {
+            LOW_STREAK = LOW_STREAK.saturating_add(1);
+            LOW_STREAK >= 7
+        }
+    };
+    if trigger {
+        #[cfg(feature = "radio")]
+        if hw.radio.is_tx() {
+            hw.radio.stop_tx_now();
+        }
+        #[cfg(feature = "filesystem")]
+        flush_pending_config_safe(hw);
+        kernel::power::PowerControl::reboot();
+    }
+}
+
 fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
     #[cfg(feature = "filesystem")]
     flush_pending_config_safe(hw);

@@ -38,11 +38,18 @@ BAUDRATE = 38400
 VID_PID_TARGET = "36b7:0001" 
 
 # ========== PROTOCOL VALUES ==========
+# UV-K1 / UV-K5v3 (7.0x bootloader)
 MSG_NOTIFY_DEV_INFO = 0x0518
 MSG_NOTIFY_BL_VER   = 0x0530
 MSG_PROG_FW         = 0x0519
 MSG_PROG_FW_RESP    = 0x051A
 MSG_REBOOT          = 0x05DD
+
+# UV-K10 Pro (8.01.xx / 8.02.xx bootloader, verified against radio-dump.bin)
+MSG_K10_DEV_INFO     = 0x02C0
+MSG_K10_BL_VER       = 0x02D8
+MSG_K10_PROG_FW      = 0x02C1
+MSG_K10_PROG_FW_RESP = 0x02C2
 
 OBFUS_TBL = [
   0x16, 0x6c, 0x14, 0xe6, 0x2e, 0x91, 0x0d, 0x40,
@@ -302,7 +309,7 @@ def flash_process(proto, fw_data):
         m_type, data = msg
         sys.stdout.write("\r   \r") # Clear spinner
         
-        if m_type == MSG_NOTIFY_DEV_INFO:
+        if m_type in (MSG_NOTIFY_DEV_INFO, MSG_K10_DEV_INFO):
             now = time.time()
             dt = (now - last_ts) * 1000
             last_ts = now
@@ -313,7 +320,7 @@ def flash_process(proto, fw_data):
                 if acc >= 5:
                     uid = data[:16]
                     ver_raw = data[16:].split(b'\x00')[0]
-                    dev_info = (uid, ver_raw.decode('utf-8', errors='ignore'))
+                    dev_info = (uid, ver_raw.decode('utf-8', errors='ignore'), m_type == MSG_K10_DEV_INFO)
                     break
             else:
                 acc = 0
@@ -321,23 +328,30 @@ def flash_process(proto, fw_data):
     if not dev_info:
         log_err("Timeout. Bootloader not found.")
         
-    uid, ver = dev_info
-    log_ok(f"Bootloader Found: {BOLD}{ver}{RESET} (UID: {uid.hex()[:8]}...)")
+    uid, ver, is_k10 = dev_info
+    bl_tag = "UV-K10 Pro 8.0x" if is_k10 else "UV-K1 7.0x"
+    log_ok(f"Bootloader Found ({bl_tag}): {BOLD}{ver}{RESET} (UID: {uid.hex()[:8]}...)")
     
     # 2. Handshake Reply
-    # log_info("Completing handshake...") 
-    # ^ Redundant, implied by moving to next step.
-    
+    beacon_cmd = MSG_K10_DEV_INFO if is_k10 else MSG_NOTIFY_DEV_INFO
+    ver_cmd = MSG_K10_BL_VER if is_k10 else MSG_NOTIFY_BL_VER
+    prog_cmd = MSG_K10_PROG_FW if is_k10 else MSG_PROG_FW
+    resp_cmd = MSG_K10_PROG_FW_RESP if is_k10 else MSG_PROG_FW_RESP
+
     acc = 0
     retries = 0
     while acc < 3 and retries < 20:
         time.sleep(0.05)
         msg = proto.fetch_message()
-        if msg and msg[0] == MSG_NOTIFY_DEV_INFO:
+        if msg and msg[0] == beacon_cmd:
             if acc == 0:
-                # Send first 4 chars of BL Version
-                payload = ver[:4].encode('utf-8')
-                proto.send(MSG_NOTIFY_BL_VER, payload)
+                if is_k10:
+                    # K10 Pro 8.0x BL checks first 4 chars (e.g. "8.02" / "8.01") in a 24 B payload
+                    ver_str = (ver[:4] + ".99").encode('ascii', errors='ignore')[:15]
+                    payload = ver_str.ljust(24, b'\x00')
+                else:
+                    payload = ver[:4].encode('utf-8')
+                proto.send(ver_cmd, payload)
             acc += 1
         retries += 1
     
@@ -358,15 +372,20 @@ def flash_process(proto, fw_data):
         chunk = fw_data[offset : offset + PAGE_SIZE]
         
         # Payload
-        payload = bytearray(268)
-        struct.pack_into('<IHH', payload, 0, ts, page, total_pages)
-        payload[12 : 12 + len(chunk)] = chunk
+        if is_k10:
+            payload = bytearray(272)
+            struct.pack_into('<IHHHH', payload, 0, ts, page, total_pages, len(chunk), 0)
+            payload[16 : 16 + len(chunk)] = chunk
+        else:
+            payload = bytearray(268)
+            struct.pack_into('<IHH', payload, 0, ts, page, total_pages)
+            payload[12 : 12 + len(chunk)] = chunk
         
         # Write Loop
         success = False
         attempts = 0
         while not success and attempts < 3:
-            proto.send(MSG_PROG_FW, payload)
+            proto.send(prog_cmd, payload)
             
             # Wait ACK
             ack_wait = time.time()
@@ -376,8 +395,13 @@ def flash_process(proto, fw_data):
                     time.sleep(0.005)
                     continue
                 rt, rd = resp
-                if rt == MSG_PROG_FW_RESP:
-                   if len(rd) >= 8:
+                if rt == resp_cmd:
+                   if is_k10 and len(rd) >= 7:
+                       r_page, r_err = struct.unpack_from('<HB', rd, 4)
+                       if r_page == page and r_err == 0:
+                           success = True
+                           break
+                   elif not is_k10 and len(rd) >= 8:
                        r_page, r_err = struct.unpack_from('<HH', rd, 4)
                        if r_page == page and r_err == 0:
                            success = True

@@ -293,7 +293,7 @@ def flash_via_stock_bootloader(
             if not msg:
                 time.sleep(0.008)
                 continue
-            if msg[0] == _flasher.MSG_NOTIFY_DEV_INFO:
+            if msg[0] in (_flasher.MSG_NOTIFY_DEV_INFO, _flasher.MSG_K10_DEV_INFO):
                 now = time.monotonic()
                 dt = (now - last_ts) * 1000.0
                 last_ts = now
@@ -302,28 +302,38 @@ def flash_via_stock_bootloader(
                     if acc >= needed_beacons:
                         uid = msg[1][:16].hex()
                         ver = msg[1][16:].split(b"\x00")[0].decode("utf-8", errors="ignore").strip()
-                        dev_info = (uid, ver or "7.00")
+                        is_k10 = msg[0] == _flasher.MSG_K10_DEV_INFO
+                        dev_info = (uid, ver or ("8.02" if is_k10 else "7.00"), is_k10)
                         break
                 else:
                     acc = 0
         if dev_info is None:
             raise TimeoutError("Bootloader beacon timeout — ensure radio is in DFU / PTT+Power-On mode")
 
-        uid, ver = dev_info
+        uid, ver, is_k10 = dev_info
+        beacon_cmd = _flasher.MSG_K10_DEV_INFO if is_k10 else _flasher.MSG_NOTIFY_DEV_INFO
+        ver_cmd = _flasher.MSG_K10_BL_VER if is_k10 else _flasher.MSG_NOTIFY_BL_VER
+        prog_cmd = _flasher.MSG_K10_PROG_FW if is_k10 else _flasher.MSG_PROG_FW
+        resp_cmd = _flasher.MSG_K10_PROG_FW_RESP if is_k10 else _flasher.MSG_PROG_FW_RESP
+        ver_payload = (
+            ((ver[:4] + ".99").encode("ascii", errors="ignore")[:15]).ljust(24, b"\x00")
+            if is_k10
+            else ver[:4].encode("utf-8")
+        )
         if progress_cb:
             progress_cb(0.08, f"Bootloader {ver} · Handshaking…")
 
         if is_tcp:
-            proto.send(_flasher.MSG_NOTIFY_BL_VER, ver[:4].encode("utf-8"))
+            proto.send(ver_cmd, ver_payload)
             time.sleep(0.04)
         else:
             sent = 0
             for _ in range(25):
                 time.sleep(0.04)
                 msg = proto.fetch_message()
-                if msg and msg[0] == _flasher.MSG_NOTIFY_DEV_INFO:
+                if msg and msg[0] == beacon_cmd:
                     if sent == 0:
-                        proto.send(_flasher.MSG_NOTIFY_BL_VER, ver[:4].encode("utf-8"))
+                        proto.send(ver_cmd, ver_payload)
                     sent += 1
                     if sent >= 3:
                         break
@@ -338,24 +348,35 @@ def flash_via_stock_bootloader(
 
         for page in range(total_pages):
             chunk = fw_bytes[page * page_sz : (page + 1) * page_sz]
-            payload = bytearray(268)
-            struct.pack_into("<IHH", payload, 0, ts, page, total_pages)
-            payload[12 : 12 + len(chunk)] = chunk
+            if is_k10:
+                payload = bytearray(272)
+                struct.pack_into("<IHHHH", payload, 0, ts, page, total_pages, len(chunk), 0)
+                payload[16 : 16 + len(chunk)] = chunk
+            else:
+                payload = bytearray(268)
+                struct.pack_into("<IHH", payload, 0, ts, page, total_pages)
+                payload[12 : 12 + len(chunk)] = chunk
 
             ok = False
             for _attempt in range(3):
-                proto.send(_flasher.MSG_PROG_FW, payload)
+                proto.send(prog_cmd, payload)
                 wait_end = time.monotonic() + 3.0
                 while time.monotonic() < wait_end:
                     resp = proto.fetch_message()
                     if not resp:
                         time.sleep(0.004)
                         continue
-                    if resp[0] == _flasher.MSG_PROG_FW_RESP and len(resp[1]) >= 8:
-                        r_page, r_err = struct.unpack_from("<HH", resp[1], 4)
-                        if r_page == page and r_err == 0:
-                            ok = True
-                            break
+                    if resp[0] == resp_cmd:
+                        if is_k10 and len(resp[1]) >= 7:
+                            r_page, r_err = struct.unpack_from("<HB", resp[1], 4)
+                            if r_page == page and r_err == 0:
+                                ok = True
+                                break
+                        elif not is_k10 and len(resp[1]) >= 8:
+                            r_page, r_err = struct.unpack_from("<HH", resp[1], 4)
+                            if r_page == page and r_err == 0:
+                                ok = True
+                                break
                 if ok:
                     break
             if not ok:
